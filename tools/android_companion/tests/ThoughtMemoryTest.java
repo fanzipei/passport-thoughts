@@ -1,0 +1,100 @@
+package io.github.passportlink.test;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class ThoughtMemoryTest {
+    public static void main(String[] args) throws Exception {
+        JSONObject first = ThoughtMemory.raw("周一给仓库换扫码工具，先问夜班。").put("id", "old");
+        JSONObject latest = ThoughtMemory.raw("预约眼科复诊").put("id", "recent").put("updated", Long.MAX_VALUE);
+        JSONArray history = new JSONArray().put(first).put(latest);
+        assert ThoughtMemory.ordered(history).get(0) == latest;
+        first.put("pinned", true);
+        assert ThoughtMemory.ordered(history).get(0) == first;
+        String followup = "仓库换扫码工具的事，夜班说可以先试两台。";
+        JSONObject plan = new JSONObject().put("same_item", true).put("target_id", "old")
+                .put("old_quote", "仓库换扫码工具").put("new_quote", "仓库换扫码工具");
+        assert ThoughtMemory.candidate(history, plan, followup) == first;
+        assert ThoughtMemory.candidate(history, plan, "仓库的窗户漏水") == null;
+        assert ThoughtMemory.candidate(history, plan.put("old_quote", "旧卡没有这句话"), followup) == null;
+        assert ThoughtMemory.candidate(history, plan.put("same_item", false), followup) == null;
+        first.put("pinned", false).put("updated", 0);
+        for (int i = 0; i < 30; i++) history.put(ThoughtMemory.raw("去图书馆还书" + i));
+        assert ThoughtMemory.retrieve(history, followup).get(0) == first;
+        assert ThoughtMemory.limit("想法💡很短", 3).equals("想法💡");
+        assert !first.has("title");
+        first.put("title", "旧标题").put("pinned", true).put("sources", new JSONArray().put(new JSONObject().put("id", 3)));
+        assert ThoughtMemory.shortVersion(first).contains("换扫码工具");
+        JSONObject edited = ThoughtMemory.edited(first, " 检查 GitHub Actions\n并更新配置 ", "");
+        assert edited.getString("id").equals("old");
+        assert edited.getBoolean("pinned");
+        assert edited.getJSONArray("entries").getString(0).contains("夜班");
+        assert edited.getJSONArray("sources").getJSONObject(0).getInt("id") == 3;
+        assert !edited.has("title");
+        assert edited.getString("body").equals("检查 GitHub Actions\n并更新配置");
+        assert edited.getString("summary").equals("检查 GitHub Actions 并更新配置");
+        assert ThoughtMemory.edited(first, "完整内容", "简短内容").getString("summary").equals("简短内容");
+        assert ThoughtMemory.edited(first, " ", "") == null;
+        assert ThoughtMemory.sameRevision(first, new JSONObject(first.toString()));
+        assert !ThoughtMemory.sameRevision(edited, first);
+        assert !ThoughtMemory.sameRevision(null, first);
+        JSONObject research = new JSONObject().put("search_query", "GitHub Actions 重试机制");
+        assert ThoughtMemory.publicSearchQuery(research, "明天下午提醒我检查流水线").isEmpty();
+        research.put("research_needed", true);
+        assert ThoughtMemory.publicSearchQuery(research, "找资料确认 GitHub Actions 的重试机制")
+                .equals("GitHub Actions 重试机制");
+        assert ThoughtMemory.publicSearchQuery(research, "GitHub Actions 重试机制").isEmpty();
+        research.put("search_query", "手机号 123456789");
+        assert ThoughtMemory.publicSearchQuery(research, "请调研").isEmpty();
+        JSONObject shopping = ThoughtMemory.raw("买米和加棉签").put("id", "shop");
+        JSONArray suggestions = new JSONArray()
+                .put(new JSONObject().put("quote", "买米").put("text", "买米"))
+                .put(new JSONObject().put("quote", "加棉签").put("text", "加棉签"))
+                .put(new JSONObject().put("quote", "买苹果").put("text", "买苹果"));
+        JSONArray tasks = ThoughtChecklist.merge(null, suggestions, "买米和加棉签");
+        assert tasks.length() == 2;
+        tasks.getJSONObject(0).put("done", true);
+        shopping.put("checklist", tasks);
+        assert ThoughtChecklist.merge(shopping, suggestions, "买米").getJSONObject(0).getBoolean("done");
+        shopping.put("summary", "周六去超市买米");
+        assert ThoughtChecklist.title(shopping).equals("周六待办：");
+        shopping.put("checklist_title", "采购：");
+        assert ThoughtChecklist.title(shopping).equals("采购：");
+        JSONObject saturday = ThoughtMemory.raw("周六采购").put("id", "saturday").put("updated", Long.MAX_VALUE)
+                .put("checklist_title", "周六待办")
+                .put("checklist", new JSONArray().put(new JSONObject().put("id", "rice").put("text", "购买大米")));
+        JSONObject sunday = ThoughtMemory.raw("周日采购").put("id", "sunday")
+                .put("checklist", new JSONArray().put(new JSONObject().put("id", "other-rice").put("text", "买大米")));
+        JSONArray dated = new JSONArray().put(saturday).put(sunday);
+        ThoughtChecklist.Catalog catalog = new ThoughtChecklist.Catalog(dated, "买米那项我办妥了");
+        JSONArray options = catalog.batch(0);
+        assert catalog.size() == 2;
+        assert options.getJSONObject(0).getString("title").equals("周六待办：");
+        assert options.getJSONObject(1).getString("text").equals("买大米");
+        assert new ThoughtChecklist.Catalog(dated, "星期六煮饭用的粮食买回来了").size() == 1;
+        assert new ThoughtChecklist.Catalog(dated, "星期天的米粮还没到手").batch(0)
+                .getJSONObject(0).getString("title").equals("周日待办：");
+        JSONObject semantic = new JSONObject().put("checklist_action", "reopen").put("checklist_match", "unique")
+                .put("checklist_ref", options.getJSONObject(0).getInt("ref"));
+        ThoughtChecklist.Edit edit = catalog.resolve(semantic, 0, ThoughtChecklist.REOPEN);
+        assert edit.noteId.equals("saturday") && edit.itemId.equals("rice") && edit.operation == ThoughtChecklist.REOPEN;
+        assert catalog.resolve(semantic, 1, ThoughtChecklist.REOPEN) == null;
+        assert catalog.resolve(semantic.put("checklist_match", "ambiguous"), 0, ThoughtChecklist.REOPEN) == null;
+        assert catalog.resolve(semantic.put("checklist_match", "unique").put("checklist_ref", 99),
+                0, ThoughtChecklist.REOPEN) == null;
+        assert ThoughtChecklist.operation(semantic.put("checklist_action", "none")) == 0;
+        assert ThoughtChecklist.operation(semantic.put("checklist_action", "unknown")) == -1;
+        JSONObject display = ThoughtMemory.raw("周六采购清单").put("checklist_title", "周六待办")
+                .put("checklist", new JSONArray().put(new JSONObject().put("text", "买大米"))
+                        .put(new JSONObject().put("text", "买棉签"))
+                        .put(new JSONObject().put("text", "买苹果")));
+        display.put("body", "周六采购待办：\n\n买大米\n买棉签\n买苹果");
+        assert ThoughtChecklist.detailBody(display).isEmpty();
+        display.put("body", "要带购物袋。\n\n周六采购待办：\n1、买大米\n2、买棉签\n3、买苹果\n\n门店八点开门。");
+        assert ThoughtChecklist.detailBody(display).equals("要带购物袋。\n\n门店八点开门。");
+        display.put("body", "买大米、买棉签、买苹果。");
+        assert ThoughtChecklist.detailBody(display).isEmpty();
+        assert ThoughtChecklist.detailBody(ThoughtMemory.raw("普通闪念正文。")).equals("普通闪念正文。");
+        System.out.println("Thought matching, pin ordering, Unicode limit, and edit revisions: PASS");
+    }
+}

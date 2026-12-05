@@ -1,0 +1,17 @@
+[
+  {
+    "terms": ["大模型rsi", "大模型 rsi", "递归自我改进", "递归自我提升", "recursive self-improvement", "recursive self improvement"],
+    "sources": [
+      {"kind":"arxiv","id":"2609.11873","title":"The Last AI Built by Humans: Toward Genuine Recursive Self-Improvement"},
+      {"kind":"arxiv","id":"2607.07663","title":"Recursive Self-Improvement in AI: From Bounded Self-Refinement to Autonomous Research Loops"}
+    ]
+  },
+  {
+    "terms": ["决策大模型jev", "决策模型jev", "决策大模型 jev", "决策模型 jev", "typesafe jev", "jev decision model", "jev 决策"],
+    "sources": [
+      {"kind":"markdown","url":"https://docs.typesafe.ai/introduction.md","title":"TypeSafe Jev introduction"},
+      {"kind":"markdown","url":"https://docs.typesafe.ai/primitives.md","title":"TypeSafe Jev typed questions"},
+      {"kind":"arxiv","id":"2611.15592","title":"Small Heads, Strong Decisions: A Controlled Study of Typed-Decision Models"}
+    ]
+  }
+]

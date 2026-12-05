@@ -1,0 +1,5 @@
+dependencies:
+  espressif/esp_websocket_client: "1.8.0"
+  # Keep the existing qualified versions when the new manifest is resolved.
+  espressif/cmake_utilities: "1.1.1"
+  lvgl/lvgl: "9.5.0"

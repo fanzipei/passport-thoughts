@@ -1,0 +1,83 @@
+[
+  {
+    "sample": "motion",
+    "title": "样卡 · 加速度与图表",
+    "cards": [
+      {
+        "title": "平均加速度",
+        "takeaway": "速度变化量除以经过的时间。",
+        "points": [
+          "加速度为零时，速度保持不变。",
+          "加速度的方向由速度变化决定。"
+        ]
+      },
+      {
+        "title": "分式公式",
+        "formula": {
+          "left": "a =",
+          "numerator": "Δv",
+          "denominator": "Δt",
+          "right": ""
+        },
+        "takeaway": "用速度变化量计算平均加速度。",
+        "points": [
+          "Δv 表示速度变化量。",
+          "Δt 表示经过的时间。"
+        ]
+      },
+      {
+        "title": "横屏四列表格",
+        "table": {
+          "headers": [
+            "初速",
+            "末速",
+            "时间",
+            "加速度"
+          ],
+          "rows": [
+            [
+              "0 m/s",
+              "4 m/s",
+              "2 s",
+              "2 m/s²"
+            ],
+            [
+              "4 m/s",
+              "4 m/s",
+              "2 s",
+              "0 m/s²"
+            ],
+            [
+              "4 m/s",
+              "0 m/s",
+              "2 s",
+              "−2 m/s²"
+            ]
+          ]
+        },
+        "takeaway": "同一方向上，减速时加速度为负。"
+      },
+      {
+        "title": "速度随时间的变化",
+        "image": "iVBORw0KGgoAAAANSUhEUgAAALgAAABcCAAAAAD4jSCPAAAB4ElEQVR42u3aMU7EMBAF0PmrHIBTQIeoaBBCNIgKGpbrrOj2OsABVpyAU1AiIURDk6GIAlm0SpzEY88Hu9mUT6PxzHhtqHCuhRR4gf87OErE08LBEfIGfvQin/s1YcRvHmRzufjOcNDAl/fyeMuY4wev788nnZICms15vT4GV8Sr5md5uNkKNdzPXjuEEA9qSD/DawMaLG4Lv+5+OW3Lr/zGmw7+w1YiOFrxUFWpfLJlsCRXLtVMOT6O7QU+Vu0EPoHtAD5JnR8+lZ0XPl2dFT6LnQ0+U50LPp+dAx5DnRSOdnaKwU4Ih0RUJ4QjZMZ2nONKdnQD5ZkTFgG3hwefxVzBu2VEeVIFFmBzuKnaDm7NtoHbqy3gSdTx4anYceHp1FHhSdkR4JHH7GTwzpWHMv2xD4PxKWWOK9lVCijvgJA14JPhVmO2LdxwzDaEQ7KCp8Jnd5puAT1vvzcid+33SuSp/T6LBIeLWI+Ge2KHw32pQ+FO9uNYOPypA+A+1YNPm9yyeyPuWD2cKkr5QkhJn2FreT9e4HRw0EYcoE2V33SiHN+m72z5fpf6fqIa0lmgNFVF/T8KDunjFSebpapoaflZ1lroqkqz9t44I776uCgRL5vzb8PrmhR+ekW6ObfWF2nNY5lQLX4eAAAAAElFTkSuQmCC",
+        "caption": "横轴为时间，纵轴为速度。直线斜率保持不变。"
+      }
+    ],
+    "sources": []
+  },
+  {
+    "sample": "navigation",
+    "title": "样卡 · 温度与热量",
+    "cards": [
+      {
+        "title": "温度",
+        "takeaway": "温度描述物体的冷热程度。"
+      },
+      {
+        "title": "热量",
+        "takeaway": "热量是因温差而传递的能量。"
+      }
+    ],
+    "sources": []
+  }
+]

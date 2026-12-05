@@ -232,12 +232,16 @@ esp_err_t bsp_battery_sleep(void) {
     return ESP_FAIL;
 }
 
-int bsp_battery_soc(void) {
+int bsp_battery_soc_q8(void) {
     uint8_t b[2] = { 0 };
     if (cw_read(CW_REG_SOC_H, b, 2) != 0) return -1;
-    int soc = b[0];                       // 高字节即整数百分比
-    if (soc > 100) return -1;             // 芯片未就绪时可能读到 0xFF
-    return soc;
+    if (b[0] > 100) return -1;
+    return b[0] == 100 ? 100 * 256 : (b[0] << 8) | b[1];
+}
+
+int bsp_battery_soc(void) {
+    int soc = bsp_battery_soc_q8();
+    return soc < 0 ? soc : soc / 256;
 }
 
 int bsp_battery_mv(void) {

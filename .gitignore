@@ -11,3 +11,6 @@ managed_components/
 /.agents/skills/passport-build
 /.agents/skills/passport-device-test
 /.agents/skills/passport-debug
+/.env
+/tools/voice_companion/__pycache__/
+/.agents/skills/passport-study-cards

@@ -80,6 +80,24 @@ run_static_checks() {
         -o "${test_dir}/test_ui_pixel_math"
     "${test_dir}/test_ui_pixel_math"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_voice_pixels.c -o "${test_dir}/test_voice_pixels"
+    "${test_dir}/test_voice_pixels"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain -Itests/thought_stubs \
+        tests/test_thought_store.c main/thought_store.c -o "${test_dir}/test_thought_store"
+    "${test_dir}/test_thought_store"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain -Itests/thought_stubs \
+        tests/test_thought_backup.c main/thought_backup.c -o "${test_dir}/test_thought_backup"
+    "${test_dir}/test_thought_backup"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_screen_idle.c -o "${test_dir}/test_screen_idle"
+    "${test_dir}/test_screen_idle"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_thought_battery.c -o "${test_dir}/test_thought_battery"
+    "${test_dir}/test_thought_battery"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_reminder_tone.c -o "${test_dir}/test_reminder_tone"
+    "${test_dir}/test_reminder_tone"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_demo_navigation.c main/demo_navigation.c \
         -o "${test_dir}/test_demo_navigation"
     "${test_dir}/test_demo_navigation"
