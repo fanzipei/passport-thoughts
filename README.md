@@ -2,6 +2,23 @@
 
 闪念把 FoloToy AI Passport 变成随身语音记录器。按住设备的 OK 键说出想法，安卓手机负责语音识别和整理。Passport 显示一页摘要，手机保留完整版。
 
+## 下载与升级
+
+- [闪念 Android APK](https://github.com/fanzipei/passport-thoughts/releases/latest/download/Passport-Thoughts.apk)
+- [Passport 应用固件（保留数据升级）](https://github.com/fanzipei/passport-thoughts/releases/latest/download/Passport-Thoughts-app.bin)
+- [Passport 完整固件（首次安装）](https://github.com/fanzipei/passport-thoughts/releases/latest/download/Passport-Thoughts-full.bin)
+- [版本记录和配套分区表](https://github.com/fanzipei/passport-thoughts/releases/latest)
+
+### 保留 Passport 数据
+
+这条命令适用于已运行闪念且使用相同[闪念分区表](partitions.thoughts.csv)的设备。下载 **应用固件**，用数据线连接 Passport，再把 `COM10` 换成实际串口。系统需安装 esptool。
+
+```bash
+python -m esptool --chip esp32c3 --port COM10 write_flash 0x10000 Passport-Thoughts-app.bin
+```
+
+这条命令只写应用分区，可保留蓝牙配对、已同步的闪念摘要和待上传录音。若无法确认设备分区布局，请先参阅[分区与数据保留指南](docs/development/engineering/firmware-layout.zh_CN.md)核对。完整固件从 `0x0` 写入，适合首次安装或确认可以清除现有数据的场景。
+
 ## 使用方式
 
 1. 打开安卓「闪念」，点右上角的 **Passport → 扫描 Passport**。第一次配对时，输入设备上显示的六位数字。
@@ -9,7 +26,7 @@
 3. 用 Passport 上下键翻看闪念，短按 OK 打开操作菜单。长按下翻键可进入当前待办清单的选择模式。长按上翻键熄屏，黑屏后的第一次功能键按下只负责唤醒。
 4. 想从手机桌面碰一碰打开 App，在 **Passport → 恢复 NFC 唤起**中写入一次标签。写入会替换这枚标签现有的 NDEF 内容。手机开启 NFC 并解锁后，碰一下 Passport 即可打开闪念并尝试重连。Passport 若在深睡，先按一次功能键。
 
-同一件事的多次记录可以合并。手机端支持展开、置顶、编辑和删除，也可以通过界面或语音完成、撤销或删除待办。明确时间的提醒可以同步到 Passport，到点由设备响铃，按任意功能键停止。设备在 30 秒无操作后熄屏，电池供电时继续空闲两分钟可进入深睡。检测到电脑 USB 数据连接时，熄屏后仍保持连接。
+同一件事的多次记录可以合并。手机端支持展开、置顶、编辑和删除，也可以通过界面或语音完成、撤销或删除待办。明确时间的提醒可以同步到 Passport，到点由设备响铃，按任意功能键停止。提醒在黑屏时响铃，屏幕保持关闭。设备在 30 秒无操作后熄屏，电池供电时继续空闲两分钟可进入深睡。检测到电脑 USB 数据连接时，熄屏后仍保持连接。
 
 ## 项目结构
 

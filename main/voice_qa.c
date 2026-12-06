@@ -155,6 +155,7 @@ static RTC_DATA_ATTR struct {
     time_t alarm_checked;
     int16_t clock_offset;
     uint8_t page_index;
+    bool shutting_down;
 } standby_state;
 #define CLOCK_VALID_SINCE 1704067200
 static int sync_slot = -1;
@@ -168,11 +169,12 @@ static uint8_t ring_volume;
 static bool ringing;
 static screen_idle_level_t screen_level = SCREEN_IDLE_BRIGHT;
 static TickType_t sleep_idle_since;
+static esp_pm_lock_handle_t lit_screen_lock;
 
 static void set_screen_level(screen_idle_level_t level)
 {
     if (level == screen_level) return;
-    if (!bsp_lvgl_lock(20)) return;
+    if (!bsp_lvgl_lock(100)) return;
     lv_display_t *display = lv_obj_get_display(screen);
     lv_timer_t *refresh = lv_display_get_refr_timer(display);
     if (level == SCREEN_IDLE_OFF) {
@@ -181,17 +183,21 @@ static void set_screen_level(screen_idle_level_t level)
         lv_display_enable_invalidation(display, false);
         if (refresh) lv_timer_pause(refresh);
         sleep_idle_since = xTaskGetTickCount();
+        if (lit_screen_lock) esp_pm_lock_release(lit_screen_lock);
     } else {
+        lv_display_enable_invalidation(display, true);
+        lv_obj_invalidate(screen);
+        lv_refr_now(display);
         if (bsp_display_set_enabled(true) != ESP_OK) {
+            lv_display_enable_invalidation(display, false);
+            if (refresh) lv_timer_pause(refresh);
             bsp_lvgl_unlock();
             return;
         }
-        lv_display_enable_invalidation(display, true);
-        lv_obj_invalidate(screen);
         if (refresh) {
             lv_timer_resume(refresh);
-            lv_timer_ready(refresh);
         }
+        if (lit_screen_lock) esp_pm_lock_acquire(lit_screen_lock);
         bsp_display_backlight(SCREEN_BRIGHTNESS);
     }
     screen_level = level;
@@ -1138,7 +1144,6 @@ static bool check_reminders(time_t now)
         for (unsigned slot = 0; slot < THOUGHT_BACKUP_ALARMS; slot++) {
             const uint32_t alarm = alarms[slot];
             if (alarm && alarm > from && alarm <= now) {
-                set_screen_level(SCREEN_IDLE_BRIGHT);
                 if (!linked()) show_backup_page(index);
                 offline_notice_until = xTaskGetTickCount() + pdMS_TO_TICKS(5000);
                 start_reminder_tone();
@@ -1186,6 +1191,7 @@ static void enter_standby(void)
     standby_state.alarm_checked = alarm_checked;
     standby_state.clock_offset = clock_offset;
     standby_state.page_index = page_index;
+    standby_state.shutting_down = true;
     atomic_store(&ble_stopping, true);
     if (nimble_port_stop() == 0) nimble_port_deinit();
     else esp_restart();
@@ -1603,11 +1609,16 @@ void app_main(void)
     app_task = xTaskGetCurrentTaskHandle();
     const esp_sleep_wakeup_cause_t wakeup = esp_sleep_get_wakeup_cause();
     const bool standby_wake = wakeup == ESP_SLEEP_WAKEUP_GPIO || wakeup == ESP_SLEEP_WAKEUP_TIMER;
+    const bool standby_restart = esp_reset_reason() == ESP_RST_SW && standby_state.shutting_down;
+    const bool silent_boot = wakeup == ESP_SLEEP_WAKEUP_TIMER || standby_restart;
+    standby_state.shutting_down = false;
     if (standby_wake) {
         clock_offset = standby_state.clock_offset;
         alarm_checked = standby_state.alarm_checked;
         ESP_LOGI(TAG, "Standby wake: %s", wakeup == ESP_SLEEP_WAKEUP_GPIO ? "button" : "reminder timer");
     }
+    // The display starts with zero backlight duty. Acquire the light-sleep
+    // lock only once the application makes a prepared frame visible.
     keys = xQueueCreate(12, sizeof(key_event_t));
     packets = xQueueCreate(12, sizeof(packet_t));
     if (!keys || !packets || bsp_display_init() != ESP_OK) {
@@ -1616,8 +1627,12 @@ void app_main(void)
     }
     lv_display_t *display = bsp_lvgl_init();
     if (!display || !create_screen(display)) return;
-    if (wakeup == ESP_SLEEP_WAKEUP_TIMER) set_screen_level(SCREEN_IDLE_OFF);
-    else bsp_display_backlight(SCREEN_BRIGHTNESS);
+    set_screen_level(SCREEN_IDLE_OFF);
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "lit_screen", &lit_screen_lock) != ESP_OK)
+        ESP_LOGW(TAG, "Could not lock light sleep while the screen is lit");
+    else if (screen_level == SCREEN_IDLE_BRIGHT)
+        esp_pm_lock_acquire(lit_screen_lock);
+    if (!silent_boot && wakeup != ESP_SLEEP_WAKEUP_GPIO) set_screen_level(SCREEN_IDLE_BRIGHT);
     if (bsp_button_init(key_cb, NULL) != ESP_OK) {
         show_status("Buttons unavailable");
         return;
@@ -1639,6 +1654,7 @@ void app_main(void)
         show_backup_page(saved_page < thought_backup_count() ? saved_page : 0);
     }
     else if (thought_storage) draw();
+    if (wakeup == ESP_SLEEP_WAKEUP_GPIO) set_screen_level(SCREEN_IDLE_BRIGHT);
     if (!thought_storage && !voice_network_start(cloud_receive)) ESP_LOGW(TAG, "Wi-Fi setup unavailable");
     const esp_pm_config_t power = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
                                    .min_freq_mhz = 40, .light_sleep_enable = true};
@@ -1745,9 +1761,10 @@ void app_main(void)
         update_clock(wall_time);
         if (check_reminders(wall_time)) last_activity = now;
         // Keep the recording prompt and pairing PIN readable throughout the interaction.
-        const bool interactive = recording || ringing || keys_down || atomic_load(&passkey);
+        const bool needs_display = recording || keys_down || atomic_load(&passkey);
+        const bool interactive = needs_display || ringing;
         if (interactive) last_activity = now;
-        if (screen_level != SCREEN_IDLE_OFF || interactive)
+        if (screen_level != SCREEN_IDLE_OFF || needs_display)
             set_screen_level(screen_idle_level(now, last_activity, pdMS_TO_TICKS(SCREEN_OFF_MS), interactive));
         if (offline_notice_until && (int32_t)(now - offline_notice_until) >= 0) {
             offline_notice_until = 0;
