@@ -17,6 +17,8 @@ import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.List;
 
 final class StudyPages {
     static final int WIDTH = 216, HEIGHT = 232, BYTES = WIDTH * HEIGHT / 8;
@@ -55,14 +57,17 @@ final class StudyPages {
                 JSONObject item = items.optJSONObject(i);
                 boolean done = item.optBoolean("done");
                 paint.setColor(done ? 0xff777777 : Color.BLACK);
-                int top = title == null ? 8 + 27 * i : 27 + 25 * i;
+                int step = title == null ? 27 : 200 / Math.min(items.length(), ThoughtChecklist.PASSPORT_LIMIT);
+                int top = title == null ? 8 + step * i : 27 + step * i;
                 page.checkMark(18, top + 6, done, paint.getColor());
                 paint.setStrikeThruText(done);
                 String label = item.optString("text").replaceAll("\\s+", " ");
                 page.canvas.save();
-                page.canvas.clipRect(39, top, 209, top + 25);
-                page.canvas.drawText(TextUtils.ellipsize(label, paint, 170, TextUtils.TruncateAt.END).toString(),
-                        39, top + 12 - (paint.ascent() + paint.descent()) / 2, paint);
+                page.canvas.clipRect(39, top, 209, top + step - 3);
+                page.canvas.translate(39, top);
+                StaticLayout layout = StaticLayout.Builder.obtain(label, 0, label.length(), paint, 170)
+                        .setIncludePad(false).setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE).build();
+                layout.draw(page.canvas);
                 page.canvas.restore();
             }
             if (items.length() > ThoughtChecklist.PASSPORT_LIMIT) {
@@ -78,6 +83,58 @@ final class StudyPages {
             page.block(summary, 10, 10, 196, 212, size, false);
         }
         return page;
+    }
+
+    // Match the fixed row spacing used by the device's checklist selection marker.
+    static List<JSONObject> thoughtPages(List<JSONObject> notes, int size) {
+        List<JSONObject> pages = new ArrayList<>();
+        for (JSONObject note : notes) {
+            JSONArray items = ThoughtChecklist.items(note);
+            if (items.length() < 2) {
+                pages.add(note);
+                continue;
+            }
+            JSONArray chunk = new JSONArray();
+            int tallest = 0;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+                paint.setTextLocale(Locale.SIMPLIFIED_CHINESE);
+                paint.setTextSize(size);
+                String text = item.optString("text").replaceAll("\\s+", " ");
+                StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, 170)
+                        .setIncludePad(false).setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE).build();
+                int first = 0;
+                while (first < layout.getLineCount()) {
+                    int last = first + 1;
+                    while (last < layout.getLineCount() &&
+                            layout.getLineBottom(last) - layout.getLineTop(first) <= 197) last++;
+                    int height = layout.getLineBottom(last - 1) - layout.getLineTop(first) + 3;
+                    if (chunk.length() > 0 && (chunk.length() == ThoughtChecklist.PASSPORT_LIMIT ||
+                            Math.max(tallest, height) > 200 / (chunk.length() + 1))) {
+                        pages.add(checklistPage(note, chunk));
+                        chunk = new JSONArray();
+                        tallest = 0;
+                    }
+                    try {
+                        JSONObject part = new JSONObject(item.toString());
+                        part.put("text", text.substring(layout.getLineStart(first), layout.getLineEnd(last - 1)));
+                        chunk.put(part);
+                    } catch (org.json.JSONException error) { throw new IllegalStateException(error); }
+                    tallest = Math.max(tallest, height);
+                    first = last;
+                }
+            }
+            if (chunk.length() > 0) pages.add(checklistPage(note, chunk));
+        }
+        return pages;
+    }
+
+    private static JSONObject checklistPage(JSONObject note, JSONArray items) {
+        try {
+            return new JSONObject(note.toString()).put("checklist", items).put("passport_checklist_page", true);
+        } catch (org.json.JSONException error) { throw new IllegalStateException(error); }
     }
 
     private void checkMark(int x, int y, boolean done, int color) {

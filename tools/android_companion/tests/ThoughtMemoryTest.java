@@ -18,6 +18,11 @@ public final class ThoughtMemoryTest {
         assert ThoughtMemory.candidate(history, plan, "仓库的窗户漏水") == null;
         assert ThoughtMemory.candidate(history, plan.put("old_quote", "旧卡没有这句话"), followup) == null;
         assert ThoughtMemory.candidate(history, plan.put("same_item", false), followup) == null;
+        first.put("checklist_title", "Passport待办");
+        JSONObject shortPlan = new JSONObject().put("same_item", true).put("target_id", "old")
+                .put("old_quote", "待办").put("new_quote", "待办");
+        assert ThoughtMemory.candidate(history, shortPlan, "Passport待办再加一项") == first;
+        assert ThoughtMemory.candidate(history, shortPlan, "预约眼科") == null;
         first.put("pinned", false).put("updated", 0);
         for (int i = 0; i < 30; i++) history.put(ThoughtMemory.raw("去图书馆还书" + i));
         assert ThoughtMemory.retrieve(history, followup).get(0) == first;
@@ -95,6 +100,8 @@ public final class ThoughtMemoryTest {
         display.put("body", "买大米、买棉签、买苹果。");
         assert ThoughtChecklist.detailBody(display).isEmpty();
         assert ThoughtChecklist.detailBody(ThoughtMemory.raw("普通闪念正文。")).equals("普通闪念正文。");
+        display.put("body", "Passport改进待办：\n1、解决PASSPORT闪屏问题；");
+        assert ThoughtChecklist.detailBody(display).isEmpty();
         System.out.println("Thought matching, pin ordering, Unicode limit, and edit revisions: PASS");
     }
 }

@@ -71,6 +71,12 @@ final class ThoughtChecklist {
             if (heading.equals(title) || heading.matches(".{0,22}(?:待办事项|待办|清单)")) {
                 int next = i + 1;
                 while (next < lines.length && lines[next].trim().isEmpty()) next++;
+                if (next < lines.length && lines[next].trim().matches("^\\d+[、.．)）].*")) {
+                    i = next;
+                    while (i + 1 < lines.length && (lines[i + 1].trim().isEmpty() ||
+                            lines[i + 1].trim().matches("^\\d+[、.．)）].*"))) i++;
+                    continue;
+                }
                 if (next < lines.length && isRepeated(lines[next], labels)) continue;
             }
             kept.add(line);

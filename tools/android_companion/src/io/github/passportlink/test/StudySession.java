@@ -88,7 +88,7 @@ final class StudySession {
     List<JSONObject> history() { return ThoughtMemory.ordered(history); }
 
     private void refreshPages() {
-        List<JSONObject> ordered = history();
+        List<JSONObject> ordered = expandedBackup ? StudyPages.thoughtPages(history(), thoughtSize) : history();
         visible = ordered.subList(0, Math.min(PAGE_LIMIT, ordered.size()));
     }
 
@@ -263,7 +263,8 @@ final class StudySession {
     }
 
     void openOnPassport(String noteId) {
-        List<JSONObject> ordered = history();
+        refreshPages();
+        List<JSONObject> ordered = visible;
         int index = 0;
         while (index < Math.min(PAGE_LIMIT, ordered.size()) && !noteId.equals(ordered.get(index).optString("id"))) index++;
         if (index >= Math.min(PAGE_LIMIT, ordered.size())) { status("这条闪念暂不在 Passport 的浏览范围。"); return; }
@@ -422,6 +423,15 @@ final class StudySession {
         start(question, captured, replyId, null);
     }
 
+    boolean submitText(String question) {
+        if (running || audio != null || question == null || question.trim().isEmpty()) {
+            start(question, null, -1);
+            return false;
+        }
+        start(question, null, -1);
+        return running;
+    }
+
     void prepareRecordingProcessing() {
         if (!keepingAlive) keepingAlive = ThoughtWorkService.begin(context);
         // A stop tap or Bluetooth start frame can arrive before the recording is durable.
@@ -560,8 +570,13 @@ final class StudySession {
                     route = ThoughtMemory.route(model, transcript, organizingSnapshot, catalog);
                 } catch (Exception error) {
                     if (Thread.currentThread().isInterrupted()) return;
+                    Throwable cause = error;
+                    while (cause.getCause() != null) cause = cause.getCause();
+                    android.util.Log.w("PassportMatch", "Routing failed: " + error.getClass().getSimpleName()
+                            + ", cause=" + cause.getClass().getSimpleName());
                     if (catalog.hasItems()) throw new IOException(pending == null ?
-                            "待办匹配暂未完成，请稍后重试。" : "待办匹配暂未完成，已保留录音。重新打开闪念可重试。", error);
+                            "待办匹配失败（" + cause.getClass().getSimpleName() + "），请重试。"
+                            : "待办匹配失败（" + cause.getClass().getSimpleName() + "），已保留录音。", error);
                     route = new ThoughtMemory.Route(new JSONObject(), false, null);
                 }
                 if (route.checklistCommand) {
@@ -701,6 +716,7 @@ final class StudySession {
         JSONObject note = visible.isEmpty() ? null : visible.get(page);
         byte rows = (byte)(note == null ? 0 : note.optBoolean("pinned") ? 2 : 1);
         JSONArray items = expandedBackup ? ThoughtChecklist.items(note) : new JSONArray();
+        if (items.length() == 1 && !note.optBoolean("passport_checklist_page")) items = new JSONArray();
         int count = Math.min(items.length(), ThoughtChecklist.PASSPORT_LIMIT);
         if (count > 0) {
             int token = ++nextChecklistToken & 65535;

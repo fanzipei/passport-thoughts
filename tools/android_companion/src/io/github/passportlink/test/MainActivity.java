@@ -817,7 +817,7 @@ public final class MainActivity extends Activity {
         ImageButton research = composerButton(R.drawable.ic_organize_thought, "整理闪念", true);
         research.setOnClickListener(view -> {
             hideComposerKeyboard();
-            study.start(studyInput.getText().toString(), null, -1);
+            if (study.submitText(studyInput.getText().toString())) studyInput.setText("");
         });
         composerActions.addView(research, new LinearLayout.LayoutParams(dp(48), dp(48)));
         studyProgress = text("长按 Passport 的 OK 键可录音", 13, MUTED, false);

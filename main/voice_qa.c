@@ -279,7 +279,8 @@ static void paint_page(lv_event_t *event)
                  x <= LV_MIN(PAGE_X + 11 - distance, region.x2); ++x) target[x - flush->x1] = 0;
         }
         const int checklist_y = y - origin_y -
-            (checklist_header ? 32 + checklist_marker * 25 : 11 + checklist_marker * 27);
+            (checklist_header ? 32 + checklist_marker * (200 / (checklist_items ? checklist_items : 1)) :
+                                11 + checklist_marker * 27);
         if (checklist_marker >= 0 && checklist_y >= 0 && checklist_y < 16) {
             for (int x = LV_MAX(origin_x + 6, region.x1); x <= LV_MIN(origin_x + 8, region.x2); x++)
                 target[x - flush->x1] = 0x315f;
@@ -1654,7 +1655,7 @@ void app_main(void)
         show_backup_page(saved_page < thought_backup_count() ? saved_page : 0);
     }
     else if (thought_storage) draw();
-    if (wakeup == ESP_SLEEP_WAKEUP_GPIO) set_screen_level(SCREEN_IDLE_BRIGHT);
+    if (wakeup == ESP_SLEEP_WAKEUP_GPIO && ignore_wake_press) set_screen_level(SCREEN_IDLE_BRIGHT);
     if (!thought_storage && !voice_network_start(cloud_receive)) ESP_LOGW(TAG, "Wi-Fi setup unavailable");
     const esp_pm_config_t power = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
                                    .min_freq_mhz = 40, .light_sleep_enable = true};

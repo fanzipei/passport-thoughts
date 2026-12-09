@@ -63,9 +63,11 @@ final class ThoughtMemory {
     static JSONObject candidate(JSONArray notes, JSONObject plan, String transcript) {
         JSONObject target = find(notes, plan.optString("target_id"));
         if (target == null || !plan.optBoolean("same_item")) return null;
+        if (ThoughtChecklist.items(target).length() > 0) return target;
         String oldQuote = plan.optString("old_quote").trim(), newQuote = plan.optString("new_quote").trim();
-        return oldQuote.length() >= 5 && newQuote.length() >= 5 && transcript.contains(newQuote) &&
+        return oldQuote.length() >= 2 && newQuote.length() >= 2 && transcript.contains(newQuote) &&
                 (text(target, "body").contains(oldQuote) || shortVersion(target).contains(oldQuote) ||
+                 target.optString("checklist_title").contains(oldQuote) ||
                  containsEntry(target.optJSONArray("entries"), oldQuote)) ? target : null;
     }
 
@@ -131,19 +133,26 @@ final class ThoughtMemory {
         JSONArray candidates = new JSONArray();
         for (JSONObject note : retrieve(snapshot, transcript)) {
             candidates.put(new JSONObject().put("id", text(note, "id")).put("summary", limit(shortVersion(note), 48))
-                    .put("body", limit(fullVersion(note), 110)));
-            if (candidates.length() == 6) break;
+                    .put("body", limit(fullVersion(note), 350))
+                    .put("checklist_title", note.optString("checklist_title"))
+                    .put("checklist", ThoughtChecklist.items(note)));
         }
         JSONObject request = new JSONObject().put("transcript", transcript).put("notes", candidates);
         return model.complete("你是闪念路由助手。只输出一个 JSON 对象。"
                 + "固定顶层字段 checklist_action、same_item、target_id、old_quote、new_quote、research_needed、search_query。"
                 + ThoughtChecklist.ROUTING_INSTRUCTION
                 + "当 checklist_action 不为 none，same_item 和 research_needed 均为 false，其余字符串为空。"
-                + "仅明确延续同一件具体事情时返回 same_item=true、target_id、旧卡可逐字找到的 old_quote、"
-                + "转写中可逐字找到的 new_quote（两段引文至少5字）。"
+                + "若输入属于候选的同一项目或清单主题，返回 same_item=true、target_id、旧卡可逐字找到的 old_quote、"
+                + "转写中可逐字找到的 new_quote（两段引文至少2字）。"
+                + "同主题清单增加新事项也属于延续同一件事，例如两次提到 Passport 待办，即使具体动作不同也合并。"
+                + "按语义匹配主题，允许大小写、同义词和轻微转写差异；日期或项目明显冲突时分开。"
+                + "用户说继续改进某项目、优化该项目的交互方式，也是在追加该项目待办。"
+                + "例：已有Passport待办（闪屏、多行显示、离线录音），"
+                + "输入「请对passport继续改进，优化待办事项的交互方法」必须选择该清单，same_item=true。"
+                + "只有找不到相关项目或主题时才返回 same_item=false。"
                 + "仅当明确请求查资料，或有具体外部问题需要验证时返回 research_needed=true 及 search_query。"
                 + "私人提醒、总结和措辞问题无需查资料。搜索词只能是公开主题，不得含联系人、身份、地址、"
-                + "号码、私有项目名或原始转写。其余布尔值返回 false。", request, 640, 75_000);
+                + "号码、私有项目名或原始转写。其余布尔值返回 false。", request, 640, 180_000);
     }
 
     static final class Route {
@@ -169,7 +178,7 @@ final class ThoughtMemory {
             JSONObject input = new JSONObject().put("transcript", transcript)
                     .put("action", first.getString("checklist_action"))
                     .put("local_date", java.time.LocalDate.now().toString()).put("checklist", catalog.batch(start));
-            JSONObject decision = model.complete(ThoughtChecklist.MATCH_INSTRUCTION, input, 240, 75_000);
+            JSONObject decision = model.complete(ThoughtChecklist.MATCH_INSTRUCTION, input, 240, 180_000);
             String match = decision.optString("checklist_match");
             if ("none".equals(match)) continue;
             ThoughtChecklist.Edit candidate = catalog.resolve(decision, start, operation);
@@ -188,7 +197,8 @@ final class ThoughtMemory {
         JSONArray sources = new JSONArray();
         if (target != null) {
             input.put("previous", new JSONObject().put("summary", shortVersion(target))
-                    .put("body", limit(fullVersion(target), 700)));
+                    .put("body", limit(fullVersion(target), 700))
+                    .put("checklist", ThoughtChecklist.items(target)));
             JSONArray previousSources = target.optJSONArray("sources");
             for (int i = 0; previousSources != null && i < previousSources.length(); i++) {
                 JSONObject source = previousSources.optJSONObject(i);
@@ -200,7 +210,9 @@ final class ThoughtMemory {
                 + "保留中英混说中的术语、缩写、名字、命令和数字。仅在上下文能明确确定时规范英文术语的拼写和分词，"
                 + "含义不确定的原词照录，不能推测名称或增补原话。"
                 + "有旧卡时保留仍有效的信息，按用户明确陈述增量更新。"
-                + "把明确的提醒与行动直接记入正文的「待办」段，保留原有时间表达。这里只记录事项，"
+                + "明确的提醒与行动只放入 tasks 数组，保留原有时间表达。"
+                + "body 只写清单之外有价值的背景或补充说明，不重复清单标题、事项、编号列表。"
+                + "旧卡正文中重复清单的内容也删除。全部内容都属于待办时，body 返回空字符串。"
                 + "不要回复用户、解释助手能力或建议用闹钟。勿推测日期、负责人或截止时间。"
                 + "summary 是手持设备显示的简短版，不超过90字且可独立阅读；body 是手机完整版，不超过450字。"
                 + "保留仍相关的引用编号；不要自行补充资料。"
@@ -214,7 +226,9 @@ final class ThoughtMemory {
                 + "明确修改或取消旧提醒才填 reminder_change_quote，逐字引用改期或取消的原话。"
                 + "没有新提醒时 alarms 是空数组。", input, 1400);
         String body = fullVersion(organized), summary = ThoughtPlainText.clean(text(organized, "summary"));
-        if (body.isEmpty() || summary.isEmpty() || body.codePointCount(0, body.length()) > 700 ||
+        boolean hasTasks = ThoughtChecklist.items(target).length() > 0 ||
+                organized.optJSONArray("tasks") != null && organized.optJSONArray("tasks").length() > 0;
+        if ((!hasTasks && body.isEmpty()) || summary.isEmpty() || body.codePointCount(0, body.length()) > 700 ||
                 summary.codePointCount(0, summary.length()) > 112)
             throw new java.io.IOException("整理结果不完整，已保留录音转写。");
 
@@ -223,6 +237,7 @@ final class ThoughtMemory {
         String checklistTitle = target == null ? "" : target.optString("checklist_title");
         if (checklistTitle.isEmpty()) checklistTitle = ThoughtPlainText.clean(organized.optString("checklist_title"));
         if (!checklistTitle.isEmpty()) note.put("checklist_title", limit(checklistTitle, 12));
+        note.put("body", ThoughtChecklist.detailBody(note));
         note.put("reminders", ThoughtReminder.schedule(organized, target, transcript, now.getZone(), now.toEpochSecond()));
         if (target != null) note.put("target", target.getString("id"));
         String query = publicSearchQuery(plan, transcript);

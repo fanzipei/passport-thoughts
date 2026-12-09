@@ -4,6 +4,8 @@
 
 ## 下载与升级
 
+当前版本为 **v0.8.17**。待办按文字高度自动分页，手机输入被接受后清空输入框，同项目的新增待办通过大模型语义匹配追加到已有清单。
+
 - [闪念 Android APK](https://github.com/fanzipei/passport-thoughts/releases/latest/download/Passport-Thoughts.apk)
 - [Passport 应用固件（保留数据升级）](https://github.com/fanzipei/passport-thoughts/releases/latest/download/Passport-Thoughts-app.bin)
 - [Passport 完整固件（首次安装）](https://github.com/fanzipei/passport-thoughts/releases/latest/download/Passport-Thoughts-full.bin)
@@ -18,6 +20,8 @@ python -m esptool --chip esp32c3 --port COM10 write_flash 0x10000 Passport-Thoug
 ```
 
 这条命令只写应用分区，可保留蓝牙配对、已同步的闪念摘要和待上传录音。若无法确认设备分区布局，请先参阅[分区与数据保留指南](docs/development/engineering/firmware-layout.zh_CN.md)核对。完整固件从 `0x0` 写入，适合首次安装或确认可以清除现有数据的场景。
+
+手机 APK 使用同一签名覆盖安装，可保留闪念记录和模型配置。升级后打开 App 并连接 Passport，让新版分页备份同步完成。较长清单会占用多个设备浏览页，上下键可以继续翻看，完成、撤销和删除操作对应原来的事项。
 
 ## 使用方式
 

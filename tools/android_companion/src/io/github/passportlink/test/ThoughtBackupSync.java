@@ -43,7 +43,9 @@ final class ThoughtBackupSync {
         Entry(JSONObject note, boolean expanded, boolean enhanced, int fontSize) throws org.json.JSONException {
             summary = ThoughtMemory.shortVersion(note);
             text = summary.getBytes(StandardCharsets.UTF_8);
-            items = expanded ? new JSONArray(ThoughtChecklist.items(note).toString()) : new JSONArray();
+            JSONArray tasks = ThoughtChecklist.items(note);
+            items = expanded && (tasks.length() > 1 || note.optBoolean("passport_checklist_page")) ?
+                    new JSONArray(tasks.toString()) : new JSONArray();
             title = enhanced && items.length() > 0 ? ThoughtChecklist.title(note) : null;
             this.fontSize = enhanced ? fontSize : StudyPages.DEFAULT_THOUGHT_SIZE;
             rows = (byte) ((note.optBoolean("pinned") ? 2 : 1) |
@@ -144,12 +146,13 @@ final class ThoughtBackupSync {
         if (!available || !dirty || snapshot != null || host == null || !host.supportsStudy()) return;
         if (busy.getAsBoolean()) { schedule(1500); return; }
         List<JSONObject> notes = history.get();
+        if (expanded) notes = StudyPages.thoughtPages(notes, enhanced ? fontSize : StudyPages.DEFAULT_THOUGHT_SIZE);
         snapshot = new ArrayList<>();
         MessageDigest hash;
         try { hash = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
         // Increment the format byte when the backing text or raster format changes.
-        hash.update((byte) (enhanced ? 6 : expanded ? 5 : grayscale ? 4 : 3));
+        hash.update((byte) (enhanced ? 7 : expanded ? 5 : grayscale ? 4 : 3));
         if (enhanced) hash.update((byte) fontSize);
         for (int i = 0; i < Math.min(LIMIT, notes.size()); i++) {
             Entry entry;
