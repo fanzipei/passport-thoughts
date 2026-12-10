@@ -49,9 +49,11 @@ int64_t esp_timer_get_time(void) { return clock_us; }
 
 // GPIO + delay stubs for the deep-sleep hand-off (see bsp_button_prepare_deep_sleep).
 static int gpio_direction_calls, gpio_pull_calls, gpio_level_calls, delay_calls, fail_gpio;
+static int gpio_sleep_direction_calls, gpio_sleep_pull_calls, gpio_sleep_sel_calls;
+static int gpio_hold_calls, gpio_unhold_calls;
 static gpio_num_t gpio_last_pin;
-static gpio_mode_t gpio_last_mode;
-static gpio_pull_mode_t gpio_last_pull;
+static gpio_mode_t gpio_last_mode, gpio_last_sleep_mode;
+static gpio_pull_mode_t gpio_last_pull, gpio_last_sleep_pull;
 static int gpio_level = 1;
 
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode) {
@@ -60,6 +62,26 @@ esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode) {
 }
 esp_err_t gpio_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t pull) {
     ++gpio_pull_calls; gpio_last_pin = pin; gpio_last_pull = pull;
+    return fail_gpio ? ESP_FAIL : ESP_OK;
+}
+esp_err_t gpio_sleep_set_direction(gpio_num_t pin, gpio_mode_t mode) {
+    ++gpio_sleep_direction_calls; gpio_last_pin = pin; gpio_last_sleep_mode = mode;
+    return fail_gpio ? ESP_FAIL : ESP_OK;
+}
+esp_err_t gpio_sleep_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t pull) {
+    ++gpio_sleep_pull_calls; gpio_last_pin = pin; gpio_last_sleep_pull = pull;
+    return fail_gpio ? ESP_FAIL : ESP_OK;
+}
+esp_err_t gpio_sleep_sel_dis(gpio_num_t pin) {
+    ++gpio_sleep_sel_calls; gpio_last_pin = pin;
+    return fail_gpio ? ESP_FAIL : ESP_OK;
+}
+esp_err_t gpio_hold_en(gpio_num_t pin) {
+    ++gpio_hold_calls; gpio_last_pin = pin;
+    return fail_gpio ? ESP_FAIL : ESP_OK;
+}
+esp_err_t gpio_hold_dis(gpio_num_t pin) {
+    ++gpio_unhold_calls; gpio_last_pin = pin;
     return fail_gpio ? ESP_FAIL : ESP_OK;
 }
 int gpio_get_level(gpio_num_t pin) {
@@ -114,17 +136,24 @@ static void assert_clean(void) {
 static void check_deep_sleep_prepare(void) {
     reset_faults();
     gpio_direction_calls = gpio_pull_calls = gpio_level_calls = delay_calls = 0;
+    gpio_sleep_direction_calls = gpio_sleep_pull_calls = gpio_sleep_sel_calls = 0;
+    gpio_hold_calls = gpio_unhold_calls = 0;
     fail_gpio = 0; gpio_level = 1;
     assert(bsp_button_init(event_cb, &events) == ESP_OK);
+    assert(gpio_unhold_calls == 1);                 // release a hold surviving wake
 
     int level = -1;
     assert(bsp_button_prepare_deep_sleep(&level) == ESP_OK);
     assert(level == 1);
     assert(gpio_direction_calls == 1 && gpio_pull_calls == 1 && gpio_level_calls == 1);
+    assert(gpio_sleep_direction_calls == 1 && gpio_sleep_pull_calls == 1);
+    assert(gpio_sleep_sel_calls == 1 && gpio_hold_calls == 1);
     assert(delay_calls == 1);                       // let the pull-up settle first
     assert(gpio_last_pin == BSP_BTN_GPIO);
     assert(gpio_last_mode == GPIO_MODE_INPUT);
     assert(gpio_last_pull == GPIO_PULLUP_ONLY);
+    assert(gpio_last_sleep_mode == GPIO_MODE_INPUT);
+    assert(gpio_last_sleep_pull == GPIO_PULLUP_ONLY);
     assert_clean();                                 // nothing may touch the pad afterwards
 
     // A key still held low is reported as 0 so the caller can refuse to sleep.

@@ -28,7 +28,7 @@ final class ThoughtBackupSync {
     private final Runnable clock = this::syncClock;
     private boolean available, dirty, grayscale, expanded, enhanced;
     private int fontSize;
-    private int id, next;
+    private int id, next, failures;
     private List<Entry> snapshot;
 
     private static final class Entry {
@@ -41,12 +41,24 @@ final class ThoughtBackupSync {
         final int fontSize;
 
         Entry(JSONObject note, boolean expanded, boolean enhanced, int fontSize) throws org.json.JSONException {
-            summary = ThoughtMemory.shortVersion(note);
-            text = summary.getBytes(StandardCharsets.UTF_8);
             JSONArray tasks = ThoughtChecklist.items(note);
             items = expanded && (tasks.length() > 1 || note.optBoolean("passport_checklist_page")) ?
                     new JSONArray(tasks.toString()) : new JSONArray();
             title = enhanced && items.length() > 0 ? ThoughtChecklist.title(note) : null;
+            StringBuilder plain = new StringBuilder();
+            if (enhanced && items.length() > 0) {
+                if (title != null && !title.isEmpty()) plain.append(title);
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) continue;
+                    if (plain.length() > 0) plain.append('\n');
+                    if (item.optBoolean("continued")) plain.append("  ");
+                    else plain.append(item.optBoolean("done") ? "■ " : "□ ");
+                    plain.append(item.optString("text").replaceAll("\\s+", " "));
+                }
+                summary = plain.toString();
+            } else summary = ThoughtMemory.shortVersion(note);
+            text = summary.getBytes(StandardCharsets.UTF_8);
             this.fontSize = enhanced ? fontSize : StudyPages.DEFAULT_THOUGHT_SIZE;
             rows = (byte) ((note.optBoolean("pinned") ? 2 : 1) |
                     Math.min(items.length(), ThoughtChecklist.PASSPORT_LIMIT) << 2 | (title == null ? 0 : 128));
@@ -82,6 +94,7 @@ final class ThoughtBackupSync {
     void setAvailable(boolean enabled, boolean grayscale, boolean expanded, boolean enhanced, int size) {
         if (!enabled) { disconnect(); return; }
         available = true;
+        failures = 0;
         this.grayscale = grayscale;
         this.expanded = expanded;
         this.enhanced = enhanced;
@@ -102,6 +115,7 @@ final class ThoughtBackupSync {
 
     void disconnect() {
         available = false;
+        failures = 0;
         main.removeCallbacks(clock);
         clearTransfer();
     }
@@ -119,7 +133,8 @@ final class ThoughtBackupSync {
     }
 
     void pauseForAudio() {
-        if (snapshot != null) retry();
+        // An intentional pause is not a failed transfer and must not increase backoff.
+        if (snapshot != null) retry(false);
     }
 
     private void clearTransfer() {
@@ -131,9 +146,13 @@ final class ThoughtBackupSync {
     }
 
     private void retry() {
+        retry(true);
+    }
+
+    private void retry(boolean failed) {
         clearTransfer();
         dirty = true;
-        if (available) schedule(3000);
+        if (available) schedule(failed ? PowerPolicy.backupRetryDelay(failures++) : 1000);
     }
 
     private void schedule(long delay) {
@@ -152,7 +171,7 @@ final class ThoughtBackupSync {
         try { hash = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
         // Increment the format byte when the backing text or raster format changes.
-        hash.update((byte) (enhanced ? 7 : expanded ? 5 : grayscale ? 4 : 3));
+        hash.update((byte) (enhanced ? 13 : expanded ? 5 : grayscale ? 4 : 3));
         if (enhanced) hash.update((byte) fontSize);
         for (int i = 0; i < Math.min(LIMIT, notes.size()); i++) {
             Entry entry;
@@ -182,6 +201,7 @@ final class ThoughtBackupSync {
         int index = packet[3] & 255;
         if (index == 255) {
             clearTransfer();
+            failures = 0;
             if (dirty) schedule(1000);
             return;
         }
@@ -193,25 +213,36 @@ final class ThoughtBackupSync {
         next++;
         Entry entry = snapshot.get(index);
         int header = 4 + entry.alarms.length;
-        byte[] pixels = StudyPages.thought(entry.summary, entry.items, entry.title, entry.fontSize, grayscale);
         int budget = MAX_RECORD_BYTES - header - entry.text.length;
-        int format = grayscale ? 3 : 1;
-        byte[] picture;
-        if (expanded && grayscale) {
-            format = 4;
-            picture = deflate(pixels);
+        int format = 6;
+        byte[] picture = new byte[0];
+        if (!enhanced) {
+            byte[] pixels = StudyPages.thought(entry.summary, entry.items, entry.title, entry.fontSize, grayscale);
+            format = grayscale ? 3 : 1;
+            if (expanded && grayscale) {
+                format = 4;
+                picture = deflate(pixels);
+            } else picture = StudySession.pack(pixels);
             if (picture.length > budget) {
-                format = 5;
-                picture = deflate(StudyPages.compactThought(entry.summary, entry.items, entry.title, entry.fontSize, true));
+                byte[] monochrome = StudyPages.thought(
+                        entry.summary, entry.items, entry.title, entry.fontSize, false);
+                format = 1;
+                picture = StudySession.pack(monochrome);
+                if (picture.length > budget) {
+                    format = 4;
+                    picture = deflate(StudyPages.binaryGray(monochrome));
+                }
             }
-        } else picture = StudySession.pack(pixels);
-        if (picture.length > budget) {
-            format = 2;
-            picture = StudyPages.compactThought(entry.summary, entry.items, entry.title, entry.fontSize, false);
+            if (picture.length > budget) {
+                format = 2;
+                picture = StudyPages.compactThought(entry.summary, entry.items, entry.title, entry.fontSize, false);
+            }
         }
+        if (budget < 0 || picture.length > budget) { retry(); return; }
         byte[] data = new byte[header + entry.text.length + picture.length];
         data[0] = entry.rows;
-        data[1] = (byte) format;
+        int rowStepCode = enhanced || entry.title == null ? 0 : StudyPages.checklistRowStep(entry.fontSize) - 20;
+        data[1] = (byte) (format | rowStepCode << 3);
         data[2] = (byte) entry.text.length;
         data[3] = (byte) (entry.text.length >> 8);
         System.arraycopy(entry.alarms, 0, data, 4, entry.alarms.length);

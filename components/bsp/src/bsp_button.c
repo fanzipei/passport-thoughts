@@ -213,9 +213,17 @@ esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user) {
 
     s_cb = cb; s_user = user;
 
+    // Per-pin hold survives deep-sleep reboot until explicitly released. Do this
+    // before ADC takes ownership, while leaving the external pull-up undisturbed.
+    esp_err_t ae = gpio_hold_dis((gpio_num_t)BSP_BTN_GPIO);
+    if (ae != ESP_OK) {
+        ESP_LOGE(TAG, "按键 GPIO%d 深睡 hold 解除失败: %s", BSP_BTN_GPIO, esp_err_to_name(ae));
+        return ae;
+    }
+
     // BSP owns one ADC unit and one calibration handle for polling and reads.
     const adc_oneshot_unit_init_cfg_t ucfg = { .unit_id = BSP_BTN_ADC_UNIT };
-    esp_err_t ae = adc_oneshot_new_unit(&ucfg, &s_adc);
+    ae = adc_oneshot_new_unit(&ucfg, &s_adc);
     if (ae != ESP_OK) {
         ESP_LOGE(TAG, "ADC unit 创建失败 (%s)", esp_err_to_name(ae));
         s_adc = NULL;
@@ -308,8 +316,14 @@ esp_err_t bsp_button_prepare_deep_sleep(int *level) {
     const gpio_num_t pin = (gpio_num_t)BSP_BTN_GPIO;
     err = gpio_set_direction(pin, GPIO_MODE_INPUT);
     if (err == ESP_OK) err = gpio_set_pull_mode(pin, GPIO_PULLUP_ONLY);
+    // 默认睡眠配置会隔离 GPIO。显式保留输入上拉并hold住该配置,避免唤醒脚
+    // 在深睡期间浮空,被低电平唤醒源反复误判为按键。
+    if (err == ESP_OK) err = gpio_sleep_set_direction(pin, GPIO_MODE_INPUT);
+    if (err == ESP_OK) err = gpio_sleep_set_pull_mode(pin, GPIO_PULLUP_ONLY);
+    if (err == ESP_OK) err = gpio_sleep_sel_dis(pin);
+    if (err == ESP_OK) err = gpio_hold_en(pin);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "按键脚切回数字输入失败: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "按键脚深睡输入/上拉配置失败: %s", esp_err_to_name(err));
         return err;
     }
 

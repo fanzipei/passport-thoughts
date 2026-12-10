@@ -28,5 +28,12 @@ int main(void)
     assert(screen_idle_wake_only(&wake, 1, true, false, SCREEN_IDLE_OFF));
     assert(screen_idle_wake_only(&wake, 1, false, false, SCREEN_IDLE_BRIGHT));
     assert(screen_idle_wake_only(&wake, 1, false, true, SCREEN_IDLE_BRIGHT));
-    puts("Screen standby: screen-off and deep-sleep deadlines, interaction, wake and wrap PASS");
+    assert(!screen_idle_packet_activity('t'));
+    assert(!screen_idle_packet_activity('M'));
+    assert(!screen_idle_packet_activity('V'));
+    assert(screen_idle_packet_activity('j'));
+    assert(screen_idle_packet_activity('k'));
+    assert(screen_idle_packet_activity('Y'));
+    assert(screen_idle_packet_activity('S'));
+    puts("Screen standby: deadlines, background filtering, interaction, wake and wrap PASS");
 }

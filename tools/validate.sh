@@ -92,6 +92,15 @@ run_static_checks() {
         tests/test_screen_idle.c -o "${test_dir}/test_screen_idle"
     "${test_dir}/test_screen_idle"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_power_policy.c -o "${test_dir}/test_power_policy"
+    "${test_dir}/test_power_policy"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_checklist_layout.c -o "${test_dir}/test_checklist_layout"
+    "${test_dir}/test_checklist_layout"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_native_text_layout.c -o "${test_dir}/test_native_text_layout"
+    "${test_dir}/test_native_text_layout"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_thought_battery.c -o "${test_dir}/test_thought_battery"
     "${test_dir}/test_thought_battery"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
@@ -145,6 +154,7 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_battery_profile.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_deep_sleep_contract.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_key_wake_contract.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_thought_standby_contract.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_repo.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_glyphs.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_firmware.py

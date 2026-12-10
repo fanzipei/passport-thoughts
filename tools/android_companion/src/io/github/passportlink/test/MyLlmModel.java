@@ -62,6 +62,7 @@ final class MyLlmModel {
                 .put("stream", false);
         if (structured) {
             request.put("max_tokens", maxTokens);
+            request.put("temperature", 0);
             request.put("response_format", new JSONObject().put("type", "json_object"));
             request.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
         }

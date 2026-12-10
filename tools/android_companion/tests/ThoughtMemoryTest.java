@@ -20,12 +20,28 @@ public final class ThoughtMemoryTest {
         assert ThoughtMemory.candidate(history, plan.put("same_item", false), followup) == null;
         first.put("checklist_title", "Passport待办");
         JSONObject shortPlan = new JSONObject().put("same_item", true).put("target_id", "old")
-                .put("old_quote", "待办").put("new_quote", "待办");
+                .put("old_quote", "Passport").put("new_quote", "Passport");
         assert ThoughtMemory.candidate(history, shortPlan, "Passport待办再加一项") == first;
         assert ThoughtMemory.candidate(history, shortPlan, "预约眼科") == null;
+        JSONObject vague = new JSONObject(shortPlan.toString()).put("new_quote", "给那个清单加一条");
+        assert ThoughtMemory.candidate(history, vague, "给那个清单加一条") == null;
+        vague.put("new_quote", "给那个清单加一条，改善排版");
+        assert ThoughtMemory.candidate(history, vague, "给那个清单加一条，改善排版") == null;
+        JSONObject namedReference = new JSONObject(shortPlan.toString()).put("new_quote", "护照硬件那个清单");
+        assert ThoughtMemory.candidate(history, namedReference, "护照硬件那个清单") == first;
+        JSONObject suffixed = new JSONObject(shortPlan.toString()).put("old_quote", "Passport待办清单");
+        assert ThoughtMemory.candidate(history, suffixed, "Passport待办再加一项") == first;
+        JSONObject unanchored = new JSONObject(shortPlan.toString()).put("old_quote", "旧卡没有这个主题");
+        assert ThoughtMemory.candidate(history, unanchored, "Passport待办再加一项") == null;
         first.put("pinned", false).put("updated", 0);
         for (int i = 0; i < 30; i++) history.put(ThoughtMemory.raw("去图书馆还书" + i));
         assert ThoughtMemory.retrieve(history, followup).get(0) == first;
+        JSONObject checklistOnly = ThoughtMemory.raw("没有正文关键词").put("id", "checklist-only")
+                .put("checklist_title", "花园维护")
+                .put("checklist", new JSONArray().put(new JSONObject().put("id", "water").put("text", "给月季浇水")));
+        history.put(checklistOnly);
+        assert ThoughtMemory.retrieve(history, "月季浇水").get(0) == checklistOnly;
+        assert ThoughtMemory.retrieve(history, "那个清单再加一项").contains(checklistOnly);
         assert ThoughtMemory.limit("想法💡很短", 3).equals("想法💡");
         assert !first.has("title");
         first.put("title", "旧标题").put("pinned", true).put("sources", new JSONArray().put(new JSONObject().put("id", 3)));
@@ -61,6 +77,15 @@ public final class ThoughtMemoryTest {
         tasks.getJSONObject(0).put("done", true);
         shopping.put("checklist", tasks);
         assert ThoughtChecklist.merge(shopping, suggestions, "买米").getJSONObject(0).getBoolean("done");
+        String riceId = tasks.getJSONObject(0).getString("id");
+        JSONArray paraphrase = new JSONArray().put(new JSONObject().put("quote", "买米")
+                .put("text", "采购煮饭用的大米").put("existing_id", riceId));
+        JSONArray reconciled = ThoughtChecklist.merge(shopping, paraphrase, "买米");
+        assert reconciled.length() == 2;
+        assert reconciled.getJSONObject(0).getString("id").equals(riceId);
+        assert reconciled.getJSONObject(0).getBoolean("done");
+        paraphrase.getJSONObject(0).put("existing_id", "unknown").put("text", "买鸡蛋");
+        assert ThoughtChecklist.merge(shopping, paraphrase, "买米").length() == 3;
         shopping.put("summary", "周六去超市买米");
         assert ThoughtChecklist.title(shopping).equals("周六待办：");
         shopping.put("checklist_title", "采购：");

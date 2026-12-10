@@ -18,6 +18,14 @@ static inline bool screen_idle_wake_only(uint8_t *wake_keys, uint8_t key_mask, b
     return true;
 }
 
+// Clock synchronization, connection announcements and status polls are background
+// maintenance, not a reason to postpone standby. Real transfers and user commands
+// still refresh the idle deadline.
+static inline bool screen_idle_packet_activity(uint8_t type)
+{
+    return type != 't' && type != 'M' && type != 'V';
+}
+
 // Tick subtraction remains valid across one wrap. Inputs must use the same clock.
 static inline screen_idle_level_t screen_idle_level(uint32_t now, uint32_t last_activity,
                                                     uint32_t off_at, bool interactive)

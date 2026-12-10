@@ -88,10 +88,11 @@ bool thought_backup_finish_item(size_t expected)
     if (esp_partition_read(storage, offset + 2, header, sizeof(header)) != ESP_OK) return false;
     const size_t text_size = header[2] | (unsigned)header[3] << 8;
     const size_t start = THOUGHT_BACKUP_ITEM_HEADER + text_size;
+    const uint8_t format = header[1] & 7;
     if ((header[0] & 3) < 1 || (header[0] & 3) > 2 || ((header[0] & 0x7f) >> 2) > THOUGHT_CHECKLIST_LIMIT ||
-        header[1] < 1 || header[1] > 5 ||
-        text_size > 448 || start >= written ||
-        (header[1] == 2 && written - start != THOUGHT_BACKUP_COMPACT_BYTES)) return false;
+        format < 1 || format > 6 || text_size > THOUGHT_BACKUP_ITEM_MAX - THOUGHT_BACKUP_ITEM_HEADER ||
+        (format != 6 && text_size > 448) || (format == 6 ? start != written : start >= written) ||
+        (format == 2 && written - start != THOUGHT_BACKUP_COMPACT_BYTES)) return false;
     uint16_t len = written;
     if (esp_partition_write(storage, offset, &len, sizeof(len)) != ESP_OK) return false;
     item++;

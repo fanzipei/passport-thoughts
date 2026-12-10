@@ -39,8 +39,12 @@
 #include <sys/time.h>
 #include "screen_idle.h"
 #include "thought_battery.h"
+#include "checklist_layout.h"
+#include "power_policy.h"
+#include "native_text_layout.h"
 
 LV_FONT_DECLARE(passport_menu_20);
+LV_FONT_DECLARE(passport_text_20);
 
 #define PAGE_W (BSP_LCD_W - 24)
 #define PAGE_H (BSP_LCD_H - 88)
@@ -50,9 +54,9 @@ LV_FONT_DECLARE(passport_menu_20);
 #define PAGE_X 12
 #define PAGE_Y 58
 #define WIRE_MAX 244
-#define SCREEN_BRIGHTNESS 75
-#define SCREEN_OFF_MS 30000
-#define DEEP_SLEEP_AFTER_OFF_MS 120000
+#define SCREEN_BRIGHTNESS POWER_SCREEN_BRIGHTNESS
+#define SCREEN_OFF_MS POWER_SCREEN_OFF_MS
+#define DEEP_SLEEP_AFTER_OFF_MS POWER_DEEP_SLEEP_AFTER_OFF_MS
 #define TRANSFER_IDLE_TIMEOUT_MS 15000
 #define BLE_NONE UINT16_MAX
 #define AUDIO_SAMPLES 256
@@ -100,12 +104,15 @@ static atomic_bool subscribed, authenticated;
 static uint16_t tx_handle;
 static uint8_t addr_type;
 static lv_obj_t *screen, *heading, *status_label, *message, *picture, *footer, *battery, *clock_label;
+static lv_obj_t *offline_viewport, *offline_content;
+static lv_obj_t *offline_rows[THOUGHT_CHECKLIST_LIMIT];
+static uint8_t offline_row_count;
 static lv_obj_t *phone_indicator;
 static lv_obj_t *battery_icon, *battery_level, *battery_bolt;
 static int battery_percent = -1;
 static bool battery_powered;
 typedef struct {
-    uint8_t index, total, flags, rows, items, done_items;
+    uint8_t index, total, flags, rows, items, done_items, checklist_step, continued_items;
     uint16_t checklist_token;
     bool valid, checklist_header;
 } page_meta_t;
@@ -115,7 +122,7 @@ static page_meta_t incoming;
 static voice_page_decoder_t decoder;
 static unsigned incoming_slot;
 static unsigned active_image;
-static bool page_visible, page_gray;
+static bool page_visible, page_gray, native_text_page;
 static uint16_t request_id;
 static uint16_t sequence;
 static uint16_t audio_chunks;
@@ -125,7 +132,7 @@ static bool local_pick;
 static bool study_phone, study_landscape;
 static bool thought_phone, thought_menu, confirm_delete;
 static uint8_t checklist_items, checklist_selected, checklist_action;
-static uint8_t checklist_done_items;
+static uint8_t checklist_done_items, checklist_step, checklist_continued_items;
 static uint16_t checklist_token;
 static bool checklist_mode, checklist_menu, checklist_header;
 static int8_t checklist_marker = -1;
@@ -195,12 +202,14 @@ static void set_screen_level(screen_idle_level_t level)
             return;
         }
         if (refresh) {
+            lv_timer_set_period(refresh, POWER_SCREEN_REFRESH_MS);
             lv_timer_resume(refresh);
         }
         if (lit_screen_lock) esp_pm_lock_acquire(lit_screen_lock);
         bsp_display_backlight(SCREEN_BRIGHTNESS);
     }
     screen_level = level;
+    ESP_LOGI(TAG, "Screen: %s", level == SCREEN_IDLE_OFF ? "off" : "bright");
     bsp_lvgl_unlock();
 }
 
@@ -241,7 +250,7 @@ static bool linked(void)
 // in memory and avoids the indexed-image decoder and its per-area bit offsets.
 static void paint_page(lv_event_t *event)
 {
-    if (!page_visible) return;
+    if (!page_visible || native_text_page) return;
     lv_display_t *display = lv_event_get_target(event);
     const lv_area_t *flush = lv_event_get_param(event);
     lv_draw_buf_t *buffer = lv_display_get_buf_active(display);
@@ -279,8 +288,7 @@ static void paint_page(lv_event_t *event)
                  x <= LV_MIN(PAGE_X + 11 - distance, region.x2); ++x) target[x - flush->x1] = 0;
         }
         const int checklist_y = y - origin_y -
-            (checklist_header ? 32 + checklist_marker * (200 / (checklist_items ? checklist_items : 1)) :
-                                11 + checklist_marker * 27);
+            checklist_marker_top(checklist_header, checklist_marker, checklist_step);
         if (checklist_marker >= 0 && checklist_y >= 0 && checklist_y < 16) {
             for (int x = LV_MAX(origin_x + 6, region.x1); x <= LV_MIN(origin_x + 8, region.x2); x++)
                 target[x - flush->x1] = 0x315f;
@@ -308,7 +316,12 @@ static void draw(void)
     lv_obj_set_y(status_label, thought_storage ? 25 : study_ui ? 14 : 40);
     checklist_marker = checklist_mode && !checklist_menu ? checklist_selected : -1;
     page_visible = total != 0 && !thought_menu && !checklist_menu && (!study_landscape || (!recording && !waiting));
-    if (page_visible) {
+    if (page_visible && native_text_page) {
+        lv_obj_add_flag(picture, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(message, LV_OBJ_FLAG_HIDDEN);
+    } else if (page_visible) {
+        lv_obj_add_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_pos(picture, study_landscape ? WIDE_X : PAGE_X,
                        study_landscape ? WIDE_Y : study_view ? STUDY_PAGE_Y : PAGE_Y);
         lv_obj_set_size(picture, study_landscape ? WIDE_W : PAGE_W, study_landscape ? WIDE_H : PAGE_H);
@@ -317,7 +330,28 @@ static void draw(void)
         lv_obj_invalidate(picture);
     } else {
         lv_obj_add_flag(picture, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
         if (!study_ui) lv_obj_remove_flag(message, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (native_text_page) {
+        for (unsigned i = 0; i < offline_row_count; i++) {
+            const bool active = checklist_mode && !checklist_menu &&
+                checklist_same_item(i, checklist_selected, checklist_continued_items);
+            lv_obj_set_style_bg_color(offline_rows[i], lv_color_hex(0xdce8df), 0);
+            lv_obj_set_style_bg_opa(offline_rows[i], active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        }
+        if (page_visible && checklist_mode && checklist_selected < offline_row_count) {
+            lv_obj_update_layout(offline_viewport);
+            lv_obj_t *row = offline_rows[checklist_selected];
+            const int viewport = lv_obj_get_height(offline_viewport);
+            const int current = lv_obj_get_y(offline_content);
+            const int top = lv_obj_get_y(row), bottom = top + lv_obj_get_height(row);
+            int desired = current;
+            if (top + current < 0) desired = -top;
+            else if (bottom + current > viewport) desired = viewport - bottom;
+            lv_obj_set_y(offline_content, native_text_scroll_offset(
+                desired, 0, lv_obj_get_height(offline_content), viewport));
+        }
     }
     if (study_ui) {
         lv_obj_add_flag(heading, LV_OBJ_FLAG_HIDDEN);
@@ -457,6 +491,20 @@ static bool create_screen(lv_display_t *display)
     lv_obj_set_size(picture, PAGE_W, PAGE_H);
     lv_obj_set_pos(picture, PAGE_X, PAGE_Y);
     lv_obj_add_flag(picture, LV_OBJ_FLAG_HIDDEN);
+    offline_viewport = lv_obj_create(screen);
+    lv_obj_remove_style_all(offline_viewport);
+    lv_obj_remove_flag(offline_viewport, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(offline_viewport, PAGE_X + 8, PAGE_Y + 10);
+    lv_obj_set_size(offline_viewport, PAGE_W - 16, PAGE_H - 20);
+    offline_content = lv_obj_create(offline_viewport);
+    lv_obj_remove_style_all(offline_content);
+    lv_obj_remove_flag(offline_content, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(offline_content, 0, 0);
+    lv_obj_set_width(offline_content, PAGE_W - 16);
+    lv_obj_set_height(offline_content, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(offline_content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(offline_content, native_text_line_space(passport_text_20.line_height), 0);
+    lv_obj_add_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
     footer = label_at(16, 295, 208, lv_color_hex(0x315f53));
     const uint32_t event_count = lv_display_get_event_count(display);
     lv_display_add_event_cb(display, paint_page, LV_EVENT_FLUSH_START, NULL);
@@ -518,6 +566,9 @@ static const struct ble_gatt_svc_def services[] = {
 };
 
 static int gap_event(struct ble_gap_event *event, void *arg);
+static atomic_bool advertising_fast;
+static atomic_int connection_params_mode = -1;
+static TickType_t advertising_fast_until;
 
 static void advertise(void)
 {
@@ -529,14 +580,63 @@ static void advertise(void)
     const struct ble_hs_adv_fields scan = {
         .name = (const uint8_t *)NAME, .name_len = strlen(NAME), .name_is_complete = 1,
     };
+    const bool fast = power_advertising_fast(xTaskGetTickCount(), advertising_fast_until);
+    const power_advertising_interval_t interval = power_advertising_interval(fast);
     const struct ble_gap_adv_params params = {
         .conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
-        .itvl_min = 400, .itvl_max = 480, // 250–300 ms between idle advertisements.
+        .itvl_min = interval.min, .itvl_max = interval.max,
     };
     int rc = ble_gap_adv_set_fields(&flags);
     if (!rc) rc = ble_gap_adv_rsp_set_fields(&scan);
     if (!rc) rc = ble_gap_adv_start(addr_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
     if (rc) ESP_LOGE(TAG, "Advertising failed: %d", rc);
+    else {
+        atomic_store(&advertising_fast, fast);
+        ESP_LOGI(TAG, "Advertising: %s", fast ? "fast discovery" : "idle");
+    }
+}
+
+static void restart_advertising(void)
+{
+    if (ble_gap_adv_active()) {
+        if (ble_gap_adv_stop() == 0) return; // ADV_COMPLETE starts the new mode.
+    }
+    advertise();
+}
+
+static void advertising_activity(void)
+{
+    advertising_fast_until = xTaskGetTickCount() + pdMS_TO_TICKS(POWER_FAST_ADVERTISING_MS);
+    if (atomic_load(&connection) == BLE_NONE && !atomic_load(&ble_stopping) &&
+        !atomic_load(&advertising_fast)) restart_advertising();
+}
+
+static void update_advertising(TickType_t now)
+{
+    if (atomic_load(&connection) != BLE_NONE || atomic_load(&ble_stopping)) return;
+    const bool fast = power_advertising_fast(now, advertising_fast_until);
+    if (fast != atomic_load(&advertising_fast)) restart_advertising();
+}
+
+static void update_connection_params(TickType_t now, TickType_t last_activity, bool active)
+{
+    const uint16_t handle = atomic_load(&connection);
+    if (handle == BLE_NONE) return;
+    const bool fast = power_connection_fast(now, last_activity,
+        pdMS_TO_TICKS(POWER_CONNECTION_IDLE_AFTER_MS), active);
+    const int mode = fast ? 1 : 0;
+    if (atomic_load(&connection_params_mode) == mode) return;
+    const power_connection_params_t policy = power_connection_params(fast);
+    const struct ble_gap_upd_params params = {
+        .itvl_min = policy.min, .itvl_max = policy.max,
+        .latency = policy.latency, .supervision_timeout = policy.timeout,
+        .min_ce_len = 0, .max_ce_len = 0,
+    };
+    const int rc = ble_gap_update_params(handle, &params);
+    if (rc != 0 && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "Connection parameter request failed: %d", rc);
+    else ESP_LOGI(TAG, "Connection parameters: %s", fast ? "active" : "idle");
+    // Retry on the next activity-state transition rather than every main-loop tick.
+    atomic_store(&connection_params_mode, mode);
 }
 
 static void clear_link(void)
@@ -545,6 +645,7 @@ static void clear_link(void)
     atomic_store(&subscribed, false);
     atomic_store(&authenticated, false);
     atomic_store(&passkey, 0);
+    atomic_store(&connection_params_mode, -1);
     atomic_fetch_add(&link_epoch, 1);
     xTaskNotifyGive(app_task);
 }
@@ -554,14 +655,18 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     (void)arg;
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
-        if (event->connect.status) advertise();
-        else {
+        if (event->connect.status) {
+            advertising_fast_until = xTaskGetTickCount() + pdMS_TO_TICKS(POWER_FAST_ADVERTISING_MS);
+            advertise();
+        } else {
             atomic_store(&connection, event->connect.conn_handle);
+            atomic_store(&connection_params_mode, -1);
             ble_gap_security_initiate(event->connect.conn_handle);
         }
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         clear_link();
+        advertising_fast_until = xTaskGetTickCount() + pdMS_TO_TICKS(POWER_FAST_ADVERTISING_MS);
         advertise();
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -605,6 +710,7 @@ static void ble_reset(int reason)
 
 static void ble_sync(void)
 {
+    advertising_fast_until = xTaskGetTickCount() + pdMS_TO_TICKS(POWER_FAST_ADVERTISING_MS);
     if (ble_hs_util_ensure_addr(0) == 0 && ble_hs_id_infer_auto(0, &addr_type) == 0)
         advertise();
 }
@@ -976,6 +1082,7 @@ static void sync_recording(TickType_t now)
 
 static bool show_page(unsigned slot)
 {
+    native_text_page = false;
     if (!bsp_lvgl_lock(300)) return false;
     const page_meta_t page = cache[slot];
     active_image = slot;
@@ -989,7 +1096,9 @@ static bool show_page(unsigned slot)
     if (previous_index != page.index || checklist_token != page.checklist_token) checklist_mode = checklist_menu = false;
     checklist_items = page.items;
     checklist_done_items = page.done_items;
+    checklist_continued_items = page.continued_items;
     checklist_header = page.checklist_header;
+    checklist_step = page.checklist_step;
     checklist_token = page.checklist_token;
     follow_view = (page.flags & PAGE_FOLLOW) != 0;
     local_pick = (page.flags & PAGE_LOCAL_PICK) != 0;
@@ -1026,15 +1135,125 @@ static bool inflate_backup(unsigned index, size_t offset, size_t size, uint8_t *
     return valid;
 }
 
+static lv_obj_t *native_text_label(lv_obj_t *parent, int width, const char *text, lv_color_t color)
+{
+    lv_obj_t *label = lv_label_create(parent);
+    lv_obj_set_width(label, width);
+    lv_obj_set_height(label, LV_SIZE_CONTENT);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(label, &passport_text_20, 0);
+    lv_obj_set_style_text_line_space(label, native_text_line_space(passport_text_20.line_height), 0);
+    lv_obj_set_style_text_color(label, color, 0);
+    lv_label_set_text(label, text);
+    return label;
+}
+
+// The phone supplies only UTF-8 lines. Checklist prefixes become separate marker
+// and body labels here, so wrapped lines remain indented without a phone raster.
+static void render_backup_text(char *text, uint8_t *done_items, uint8_t *continued_items)
+{
+    lv_obj_clean(offline_content);
+    offline_row_count = 0;
+    *done_items = *continued_items = 0;
+    lv_obj_set_y(offline_content, 0);
+    char *line = text;
+    while (line) {
+        char *next = strchr(line, '\n');
+        if (next) *next = 0;
+        const native_text_line_kind_t kind = native_text_line_kind(line);
+        if (kind == NATIVE_TEXT_PLAIN) {
+            native_text_label(offline_content, PAGE_W - 16, line, lv_color_black());
+        } else {
+            bool done = kind == NATIVE_TEXT_DONE;
+            if (kind == NATIVE_TEXT_CONTINUED && offline_row_count > 0 &&
+                (*done_items & (1u << (offline_row_count - 1)))) done = true;
+            const lv_color_t color = done ? lv_color_hex(0x777777) : lv_color_black();
+            lv_obj_t *row = lv_obj_create(offline_content);
+            lv_obj_remove_style_all(row);
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_width(row, PAGE_W - 16);
+            lv_obj_set_height(row, LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+            const char *marker_text = kind == NATIVE_TEXT_CONTINUED ? " " : done ? "■" : "□";
+            lv_obj_t *marker = native_text_label(row, 20, marker_text, color);
+            lv_label_set_long_mode(marker, LV_LABEL_LONG_CLIP);
+            native_text_label(row, PAGE_W - 36, native_text_item_body(line, kind), color);
+            if (offline_row_count < THOUGHT_CHECKLIST_LIMIT) {
+                if (done) *done_items |= 1u << offline_row_count;
+                if (kind == NATIVE_TEXT_CONTINUED) *continued_items |= 1u << offline_row_count;
+                offline_rows[offline_row_count++] = row;
+            }
+        }
+        line = next ? next + 1 : NULL;
+    }
+    lv_obj_update_layout(offline_viewport);
+}
+
+static bool show_backup_text(unsigned index, size_t size, const uint8_t header[THOUGHT_BACKUP_ITEM_HEADER])
+{
+    const size_t text_size = header[2] | (unsigned)header[3] << 8;
+    if (!text_size || THOUGHT_BACKUP_ITEM_HEADER + text_size != size) return false;
+    char *text = malloc(text_size + 1);
+    if (!text) return false;
+    if (!thought_backup_read(index, THOUGHT_BACKUP_ITEM_HEADER, text, text_size)) {
+        free(text);
+        return false;
+    }
+    text[text_size] = 0;
+    unsigned lines = 1;
+    for (size_t i = 0; i < text_size; i++) {
+        if (text[i] == 0 || (text[i] == '\n' && ++lines > THOUGHT_CHECKLIST_LIMIT + 1)) {
+            free(text);
+            return false;
+        }
+    }
+    if (!bsp_lvgl_lock(300)) {
+        free(text);
+        return false;
+    }
+    uint8_t done_items, continued_items;
+    render_backup_text(text, &done_items, &continued_items);
+    bsp_lvgl_unlock();
+    free(text);
+    const unsigned slot = (active_image + 1) % PAGE_SLOTS;
+    cache[slot] = (page_meta_t){.index = index, .total = thought_backup_count(),
+                                .flags = PAGE_STUDY_DECK, .rows = header[0] & 3,
+                                .items = (header[0] & 0x7f) >> 2, .done_items = done_items,
+                                .continued_items = continued_items, .valid = true,
+                                .checklist_header = (header[0] & 0x80) != 0};
+    if (!show_page(slot)) return false;
+    native_text_page = true;
+    draw();
+    return true;
+}
+
+static bool scroll_native_text(bool forward)
+{
+    if (!native_text_page || checklist_mode || !bsp_lvgl_lock(300)) return false;
+    lv_obj_update_layout(offline_viewport);
+    const int viewport = lv_obj_get_height(offline_viewport);
+    const int content = lv_obj_get_height(offline_content);
+    const int current = lv_obj_get_y(offline_content);
+    const int line = passport_text_20.line_height + native_text_line_space(passport_text_20.line_height);
+    const int step = viewport > line ? viewport - line : line;
+    const int next = native_text_scroll_offset(current, forward ? -step : step, content, viewport);
+    if (next != current) lv_obj_set_y(offline_content, next);
+    bsp_lvgl_unlock();
+    return next != current;
+}
+
 static bool show_backup_page(unsigned index)
 {
     const size_t size = thought_backup_item_size(index);
     uint8_t header[THOUGHT_BACKUP_ITEM_HEADER];
     if (!size || !thought_backup_read(index, 0, header, sizeof(header))) return false;
     size_t offset = sizeof(header) + (header[2] | (unsigned)header[3] << 8);
-    const uint8_t rows = header[0] & 3, items = (header[0] & 0x7f) >> 2, format = header[1];
-    if (rows < 1 || rows > 2 || items > THOUGHT_CHECKLIST_LIMIT || format < 1 || format > 5 || offset >= size)
-        return false;
+    const uint8_t rows = header[0] & 3, items = (header[0] & 0x7f) >> 2, format = header[1] & 7;
+    const uint8_t row_step = (header[1] >> 3) + 20;
+    if (rows < 1 || rows > 2 || items > THOUGHT_CHECKLIST_LIMIT || format < 1 || format > 6 ||
+        (format == 6 ? offset != size : offset >= size)) return false;
+    if (format == 6) return show_backup_text(index, size, header);
     const unsigned slot = (active_image + 1) % PAGE_SLOTS;
     cache[slot].valid = false;
     if (format == 2) {
@@ -1062,6 +1281,7 @@ static bool show_backup_page(unsigned index)
     cache[slot] = (page_meta_t){.index = index, .total = thought_backup_count(),
                                 .flags = PAGE_STUDY_DECK | (format == 1 ? 0 : PAGE_GRAY),
                                 .rows = rows, .items = items, .valid = true,
+                                .checklist_step = (header[1] >> 3) ? row_step : CHECKLIST_DEFAULT_ROW_STEP,
                                 .checklist_header = (header[0] & 0x80) != 0};
     return show_page(slot);
 }
@@ -1155,34 +1375,16 @@ static bool check_reminders(time_t now)
     return false;
 }
 
-static time_t next_reminder(time_t now)
-{
-    time_t next = 0;
-    for (unsigned index = 0; index < thought_backup_count(); index++) {
-        uint32_t alarms[THOUGHT_BACKUP_ALARMS];
-        if (!thought_backup_read(index, 4, alarms, sizeof(alarms))) continue;
-        for (unsigned slot = 0; slot < THOUGHT_BACKUP_ALARMS; slot++) {
-            const time_t alarm = alarms[slot];
-            if (alarm > now && (!next || alarm < next)) next = alarm;
-        }
-    }
-    return next;
-}
-
 static void enter_standby(void)
 {
     if (usb_serial_jtag_is_connected() || bsp_button_read_mv() < BSP_BTN_MV_RELEASED_MIN ||
         uxQueueMessagesWaiting(keys) ||
         uxQueueMessagesWaiting(packets)) return;
 
-    const time_t now = time(NULL);
-    const time_t alarm = now >= CLOCK_VALID_SINCE ? next_reminder(now) : 0;
+    // Only an intentional function-key press may leave deep sleep. Due reminders
+    // are picked up by check_reminders() after the next key wake instead of
+    // starting the board (and potentially its display) on their own.
     esp_err_t result = esp_deep_sleep_enable_gpio_wakeup(1ULL << BSP_BTN_GPIO, ESP_GPIO_WAKEUP_GPIO_LOW);
-    if (result == ESP_OK && alarm) {
-        const time_t remaining = alarm - time(NULL);
-        if (remaining <= 0) return; // Let the normal reminder loop handle the imminent alarm.
-        result = esp_sleep_enable_timer_wakeup((uint64_t)remaining * 1000000);
-    }
     if (result != ESP_OK) {
         ESP_LOGW(TAG, "Standby wake setup failed: %s", esp_err_to_name(result));
         sleep_idle_since = xTaskGetTickCount();
@@ -1209,7 +1411,7 @@ static void enter_standby(void)
     bsp_i2c_prepare_deep_sleep();
     if (!bsp_lvgl_lock(1000)) esp_restart();
     bsp_display_prepare_deep_sleep();
-    ESP_LOGI(TAG, "Deep sleep: next reminder=%lld", (long long)alarm);
+    ESP_LOGI(TAG, "Deep sleep: waiting for a function key");
     esp_deep_sleep_start();
 }
 
@@ -1316,8 +1518,10 @@ static void handle_key(key_event_t key)
                 else edit_checklist();
             }
         } else {
-            if (button == BSP_BTN_UP && checklist_selected > 0) checklist_selected--;
-            if (button == BSP_BTN_DOWN && checklist_selected + 1 < checklist_items) checklist_selected++;
+            if (button == BSP_BTN_UP)
+                checklist_selected = checklist_previous_item(checklist_selected, checklist_continued_items);
+            if (button == BSP_BTN_DOWN)
+                checklist_selected = checklist_next_item(checklist_selected, checklist_items, checklist_continued_items);
             if (button == BSP_BTN_OK) { checklist_menu = true; checklist_action = 0; }
         }
         draw();
@@ -1362,6 +1566,7 @@ static void handle_key(key_event_t key)
     if (waiting || sync_slot >= 0) return;
     if (!linked()) {
         unsigned count = thought_backup_count();
+        if ((button == BSP_BTN_UP || button == BSP_BTN_DOWN) && scroll_native_text(button == BSP_BTN_DOWN)) return;
         if (count && button == BSP_BTN_UP && page_index) show_backup_page(page_index - 1);
         else if (count && button == BSP_BTN_DOWN && page_index + 1u < count) show_backup_page(page_index + 1);
         return;
@@ -1531,10 +1736,11 @@ static void handle_rx(const packet_t *pkt)
                             incoming.flags & PAGE_WIDE ? WIDE_BYTES : PAGE_BYTES;
     switch (pkt->data[0]) {
     case 'B':
-        if ((len != 3 && len != 4 && len != 7 && len != 8) || !p[1] ||
+        if ((len != 3 && len != 4 && len != 7 && len != 8 && len != 9 && len != 10) || !p[1] ||
             ((len >= 7) != ((p[2] & PAGE_CHECKLIST) != 0)) ||
             (len >= 7 && (!thought_phone || !(p[2] & PAGE_STUDY_DECK) || p[3] < 1 || p[3] > 2 ||
                           p[4] < 1 || p[4] > THOUGHT_CHECKLIST_LIMIT)) ||
+            (len >= 9 && (p[8] < 20 || p[8] > 51)) ||
             ((p[2] & PAGE_GRAY) && (!thought_phone || !(p[2] & PAGE_STUDY_DECK) || (p[2] & PAGE_WIDE))) ||
             ((p[2] & PAGE_WIDE) && !(p[2] & PAGE_STUDY_DECK)) ||
             p[0] >= ((p[2] & PAGE_FOLLOW) ? 3 : p[1]) || (len == 4 && p[3] > 4)) return;
@@ -1545,7 +1751,9 @@ static void handle_rx(const packet_t *pkt)
         incoming = (page_meta_t){.index = p[0], .total = p[1], .flags = p[2],
                                  .rows = len >= 4 ? p[3] : 0, .items = len >= 7 ? p[4] : 0,
                                  .checklist_token = len >= 7 ? p[5] | (p[6] << 8) : 0, .valid = true,
-                                 .done_items = len == 8 ? p[7] : 0, .checklist_header = len == 8};
+                                 .done_items = len >= 8 ? p[7] : 0, .checklist_header = len >= 8,
+                                 .checklist_step = len >= 9 ? p[8] : CHECKLIST_DEFAULT_ROW_STEP,
+                                 .continued_items = len == 10 ? p[9] : 0};
         incoming_slot = staging_slot(p[0], p[2]);
         cache[incoming_slot].valid = false;
         decoder = (voice_page_decoder_t){0};
@@ -1609,14 +1817,14 @@ void app_main(void)
 {
     app_task = xTaskGetCurrentTaskHandle();
     const esp_sleep_wakeup_cause_t wakeup = esp_sleep_get_wakeup_cause();
-    const bool standby_wake = wakeup == ESP_SLEEP_WAKEUP_GPIO || wakeup == ESP_SLEEP_WAKEUP_TIMER;
+    const bool standby_wake = wakeup == ESP_SLEEP_WAKEUP_GPIO;
     const bool standby_restart = esp_reset_reason() == ESP_RST_SW && standby_state.shutting_down;
-    const bool silent_boot = wakeup == ESP_SLEEP_WAKEUP_TIMER || standby_restart;
+    const bool silent_boot = standby_restart;
     standby_state.shutting_down = false;
     if (standby_wake) {
         clock_offset = standby_state.clock_offset;
         alarm_checked = standby_state.alarm_checked;
-        ESP_LOGI(TAG, "Standby wake: %s", wakeup == ESP_SLEEP_WAKEUP_GPIO ? "button" : "reminder timer");
+        ESP_LOGI(TAG, "Standby wake: GPIO0; waiting for a debounced key press");
     }
     // The display starts with zero backlight duty. Acquire the light-sleep
     // lock only once the application makes a prepared frame visible.
@@ -1655,7 +1863,8 @@ void app_main(void)
         show_backup_page(saved_page < thought_backup_count() ? saved_page : 0);
     }
     else if (thought_storage) draw();
-    if (wakeup == ESP_SLEEP_WAKEUP_GPIO && ignore_wake_press) set_screen_level(SCREEN_IDLE_BRIGHT);
+    // A GPIO wake alone is not proof of a deliberate press. Keep the panel dark
+    // until the debounced BSP_BTN_PRESS arrives in the normal key-event path.
     if (!thought_storage && !voice_network_start(cloud_receive)) ESP_LOGW(TAG, "Wi-Fi setup unavailable");
     const esp_pm_config_t power = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
                                    .min_freq_mhz = 40, .light_sleep_enable = true};
@@ -1712,7 +1921,7 @@ void app_main(void)
                 show_backup_page(index);
             }
             if (connected) {
-                const uint8_t checklist_version = 1;
+                const uint8_t checklist_version = 2;
                 if (thought_phone) send_packet('v', &checklist_version, 1);
                 command('H', thought_phone ? (PAGE_CHECKLIST | PAGE_GRAY | (thought_storage ? (backup_available ? 63 : 31) : 15)) :
                                            study_phone ? 3 : 1);
@@ -1733,6 +1942,7 @@ void app_main(void)
         key_event_t key;
         while (xQueueReceive(keys, &key, 0) == pdTRUE) {
             last_activity = xTaskGetTickCount();
+            if (key.action == BSP_BTN_PRESS) advertising_activity();
             if (ignore_wake_press && key.action == BSP_BTN_PRESS) wake_keys |= 1u << key.key;
             if (key.action == BSP_BTN_RELEASE) ignore_wake_press = false;
             handle_key(key);
@@ -1742,7 +1952,8 @@ void app_main(void)
             ignore_wake_press = false;
         packet_t pkt;
         for (unsigned i = 0; i < 8 && xQueueReceive(packets, &pkt, 0) == pdTRUE; i++) {
-            if (pkt.data[0] != 't') sleep_idle_since = last_transfer_packet = xTaskGetTickCount();
+            if (screen_idle_packet_activity(pkt.data[0]))
+                sleep_idle_since = last_transfer_packet = xTaskGetTickCount();
             handle_rx(&pkt);
         }
         const uint8_t ok_mask = 1u << BSP_BTN_OK;
@@ -1789,19 +2000,30 @@ void app_main(void)
         if (!recording && !ringing && (usb_host != battery_host || (int32_t)(now - battery_at) >= 0)) {
             update_battery(now, gauge, usb_host);
             battery_host = usb_host;
-            battery_at = now + pdMS_TO_TICKS(5000);
+            battery_at = now + pdMS_TO_TICKS(power_battery_sample_ms(screen_level == SCREEN_IDLE_OFF));
         }
         if (ringing) play_reminder_chunk();
-        const bool busy = usb_host || interactive || wake_keys || backup_receiving ||
-                          receiving || waiting || sync_slot >= 0;
+        update_advertising(now);
+        update_connection_params(now, last_activity, interactive || backup_receiving ||
+                                 receiving || waiting || sync_slot >= 0);
+        const unsigned hold = (usb_host ? 1 : 0) | (interactive ? 2 : 0) | (wake_keys ? 4 : 0) |
+                              (backup_receiving ? 8 : 0) | (receiving ? 16 : 0) |
+                              (waiting ? 32 : 0) | (sync_slot >= 0 ? 64 : 0);
+        const bool busy = hold != 0;
+        static unsigned logged_hold = UINT32_MAX;
+        if (screen_level == SCREEN_IDLE_OFF && hold != logged_hold) {
+            ESP_LOGI(TAG, "Standby hold mask: 0x%02x", hold);
+            logged_hold = hold;
+        }
         if (busy) sleep_idle_since = now;
         if (thought_storage && screen_idle_can_sleep(xTaskGetTickCount(), sleep_idle_since,
                 pdMS_TO_TICKS(DEEP_SLEEP_AFTER_OFF_MS), screen_level, busy))
             enter_standby();
 
         if (!recording && !ringing && !uxQueueMessagesWaiting(packets)) {
-            const bool fast = keys_down || sync_slot >= 0 || receiving;
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(fast ? 15 : 250));
+            const bool fast = keys_down || sync_slot >= 0 || receiving || backup_receiving;
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(
+                power_main_loop_wait_ms(screen_level == SCREEN_IDLE_OFF, fast)));
         }
     }
 }

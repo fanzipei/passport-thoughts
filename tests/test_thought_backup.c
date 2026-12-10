@@ -39,8 +39,9 @@ int esp_partition_erase_range(const esp_partition_t *p, size_t offset, size_t le
 
 int main(void)
 {
+    // Format 2 with an encoded 36 px checklist row pitch in the upper five bits.
     static uint8_t item[THOUGHT_BACKUP_ITEM_HEADER + 448 + THOUGHT_BACKUP_COMPACT_BYTES] =
-        {2, 2, 192, 1, 120, 86, 52, 18};
+        {2, 2 | (16 << 3), 192, 1, 120, 86, 52, 18};
     const uint8_t first[8] = {1}, next[8] = {2};
     memset(flash, 0xff, sizeof(flash));
     assert(thought_backup_init() && !thought_backup_has_snapshot() && !thought_backup_count());
@@ -63,10 +64,18 @@ int main(void)
     assert(thought_backup_begin(1, next) && thought_backup_append(0, item, sizeof(item)));
     assert(!thought_backup_commit());
     assert(thought_backup_init() && thought_backup_matches(250, first));
+    uint8_t native[THOUGHT_BACKUP_ITEM_HEADER + 600] = {1, 6, 88, 2};
+    memset(native + THOUGHT_BACKUP_ITEM_HEADER, 'x', 600);
+    assert(thought_backup_begin(1, next) && thought_backup_append(0, native, sizeof(native)));
+    assert(thought_backup_finish_item(sizeof(native)) && thought_backup_commit());
+    assert(thought_backup_init() && thought_backup_matches(1, next));
+    assert(thought_backup_begin(1, next) && thought_backup_append(0, native, sizeof(native)));
+    assert(!thought_backup_finish_item(sizeof(native) - 1));
+    thought_backup_abort();
     assert(thought_backup_begin(0, next));
     fail_publish = true;
     assert(!thought_backup_commit());
-    assert(thought_backup_init() && thought_backup_matches(250, first));
+    assert(thought_backup_init() && thought_backup_matches(1, next));
     fail_publish = false;
     assert(thought_backup_begin(0, next) && thought_backup_commit());
     assert(thought_backup_init() && thought_backup_has_snapshot() && thought_backup_matches(0, next));

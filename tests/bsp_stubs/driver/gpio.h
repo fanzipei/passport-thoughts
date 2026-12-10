@@ -21,4 +21,9 @@ typedef enum {
 
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode);
 esp_err_t gpio_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t pull);
+esp_err_t gpio_sleep_set_direction(gpio_num_t pin, gpio_mode_t mode);
+esp_err_t gpio_sleep_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t pull);
+esp_err_t gpio_sleep_sel_dis(gpio_num_t pin);
+esp_err_t gpio_hold_en(gpio_num_t pin);
+esp_err_t gpio_hold_dis(gpio_num_t pin);
 int gpio_get_level(gpio_num_t pin);

@@ -15,6 +15,8 @@
 - 添加字库前评估 Flash 与内部 RAM 影响；ESP32-C3 无 PSRAM。
 - 不提交许可不允许分发的字库。
 
+`fonts/passport_text_20.c` 是 `main/voice_qa.c` 用于离线闪念正文的 20 px、1 bpp 字库，包含 ASCII、中文符号（排除会把横排行高异常撑大的竖排/组合符号 U+302A–U+302D、U+3031–U+3032）、U+4E00–U+9FFF、全角字符及 U+25A0–U+25CF，并以 Montserrat 20 作为回退。来源为 Noto Sans CJK SC Regular：<https://github.com/notofonts/noto-cjk/blob/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf>，遵循 `fonts/passport-menu-OFL.txt` 中的许可。使用 lv_font_conv 1.5.3 复现：`--font NotoSansCJKsc-Regular.otf --range 0x20-0x7E,0x3000-0x3029,0x302E-0x3030,0x3033-0x303F,0x4E00-0x9FFF,0xFF00-0xFFEF,0x25A0-0x25CF --size 20 --bpp 1 --format lvgl --no-compress --no-kerning --lv-font-name passport_text_20 --lv-fallback lv_font_montserrat_20 --lv-include lvgl.h --output assets/fonts/passport_text_20.c`。
+
 ## 图片（images）
 
 可复用的源图与生成的显示资产放在 `images/`。

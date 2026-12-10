@@ -63,17 +63,40 @@ final class ThoughtMemory {
     static JSONObject candidate(JSONArray notes, JSONObject plan, String transcript) {
         JSONObject target = find(notes, plan.optString("target_id"));
         if (target == null || !plan.optBoolean("same_item")) return null;
-        if (ThoughtChecklist.items(target).length() > 0) return target;
         String oldQuote = plan.optString("old_quote").trim(), newQuote = plan.optString("new_quote").trim();
-        return oldQuote.length() >= 2 && newQuote.length() >= 2 && transcript.contains(newQuote) &&
-                (text(target, "body").contains(oldQuote) || shortVersion(target).contains(oldQuote) ||
-                 target.optString("checklist_title").contains(oldQuote) ||
-                 containsEntry(target.optJSONArray("entries"), oldQuote)) ? target : null;
+        // Semantic routing may paraphrase the topic, but both sides still need an
+        // inspectable anchor. Generic references such as "那个清单" are not enough.
+        if (oldQuote.length() < 2 || newQuote.length() < 2 || genericAnchor(oldQuote) ||
+                genericAnchor(newQuote) || !transcript.contains(newQuote)) return null;
+        // Small models sometimes append "清单" to an otherwise exact old quote.
+        String oldCore = oldQuote.replaceFirst("(?:待办清单|清单|待办事项|待办|事项)$", "");
+        if (oldCore.length() < 2) oldCore = oldQuote;
+        return hasAnchor(text(target, "body"), oldQuote, oldCore) ||
+                hasAnchor(shortVersion(target), oldQuote, oldCore) ||
+                hasAnchor(target.optString("checklist_title"), oldQuote, oldCore) ||
+                containsEntry(target.optJSONArray("entries"), oldQuote, oldCore) ? target : null;
     }
 
-    private static boolean containsEntry(JSONArray entries, String quote) {
+    private static boolean genericAnchor(String value) {
+        // A topic followed by "那个清单" is still specific ("护照硬件那个清单").
+        // Reject bare references and whole utterances with trailing new-task text.
+        String deictic = "(?:那个|这个|那条|这条)(?:清单|待办|事项)";
+        if (value.matches(".*" + deictic + ".*")) {
+            if (!value.matches(".+" + deictic)) return true;
+            value = value.replaceFirst(deictic + "$", "");
+        }
+        String core = value.toLowerCase(Locale.ROOT).replaceAll(
+                "(?:待办清单|待办事项|加一条|那个|这个|那条|这条|清单|待办|事项|项目|事情|再加|增加|一条|一下|的|再|加|给|\\s|\\p{P})+", "");
+        return core.isEmpty();
+    }
+
+    private static boolean hasAnchor(String text, String quote, String core) {
+        return text.contains(quote) || text.contains(core);
+    }
+
+    private static boolean containsEntry(JSONArray entries, String quote, String core) {
         for (int i = 0; entries != null && i < entries.length(); i++)
-            if (entries.optString(i).contains(quote)) return true;
+            if (hasAnchor(entries.optString(i), quote, core)) return true;
         return false;
     }
 
@@ -105,6 +128,13 @@ final class ThoughtMemory {
             if (selected.size() == 16 || overlap(query, note) == 0) break;
             selected.add(note);
         }
+        // Keep several recent checklists in the semantic candidate set even when
+        // the transcript uses different words. Lexical recall alone cannot find
+        // "那个清单" or synonyms, and detailBody() intentionally omits task rows.
+        for (JSONObject note : recent) {
+            if (selected.size() == 24) break;
+            if (ThoughtChecklist.items(note).length() > 0 && !selected.contains(note)) selected.add(note);
+        }
         for (JSONObject note : recent) {
             if (selected.size() == 24) break;
             if (!selected.contains(note)) selected.add(note);
@@ -113,7 +143,17 @@ final class ThoughtMemory {
     }
 
     private static int overlap(Set<String> query, JSONObject note) {
-        Set<String> words = terms(shortVersion(note) + " " + text(note, "body"));
+        StringBuilder searchable = new StringBuilder(shortVersion(note)).append(' ')
+                .append(text(note, "body")).append(' ').append(note.optString("checklist_title"));
+        JSONArray entries = note.optJSONArray("entries");
+        for (int i = 0; entries != null && i < entries.length(); i++)
+            searchable.append(' ').append(entries.optString(i));
+        JSONArray checklist = ThoughtChecklist.items(note);
+        for (int i = 0; i < checklist.length(); i++) {
+            JSONObject item = checklist.optJSONObject(i);
+            if (item != null) searchable.append(' ').append(item.optString("text"));
+        }
+        Set<String> words = terms(searchable.toString());
         words.retainAll(query);
         return words.size();
     }
@@ -142,14 +182,23 @@ final class ThoughtMemory {
                 + "固定顶层字段 checklist_action、same_item、target_id、old_quote、new_quote、research_needed、search_query。"
                 + ThoughtChecklist.ROUTING_INSTRUCTION
                 + "当 checklist_action 不为 none，same_item 和 research_needed 均为 false，其余字符串为空。"
-                + "若输入属于候选的同一项目或清单主题，返回 same_item=true、target_id、旧卡可逐字找到的 old_quote、"
-                + "转写中可逐字找到的 new_quote（两段引文至少2字）。"
+                + "若输入明确属于候选的同一项目或清单主题，返回 same_item=true、target_id、旧卡可逐字找到的 old_quote、"
+                + "转写中可逐字找到的 new_quote（两段引文至少2字）。两段引文必须是能区分主题的最短词组，"
+                + "不要返回整句，不要包含『加一条』或新增事项内容，也不能只用『待办』『清单』『项目』『事情』等泛词。"
+                + "new_quote 严禁包含『那个清单』『这个清单』『那条待办』等模糊指代；有明确主题时只引用主题词组。"
+                + "对候选中同一具体事情的进展、结果、澄清或补充也属于同一条闪念，不要求出现『继续』。"
+                + "例：旧卡是『仓库换扫码工具，先问夜班』，输入『仓库换扫码工具的事，夜班说可以先试两台』"
+                + "必须合并到该旧卡，old_quote 和 new_quote 可用双方各自原文中的扫码工具或夜班。"
                 + "同主题清单增加新事项也属于延续同一件事，例如两次提到 Passport 待办，即使具体动作不同也合并。"
+                + "例：候选有 id=shopping 的『周六采购』清单，输入『周六采购清单再加一项，买散装鸡蛋』，"
+                + "必须 same_item=true、target_id=shopping，old_quote 用周六采购，new_quote 用输入中的周六采购。"
                 + "按语义匹配主题，允许大小写、同义词和轻微转写差异；日期或项目明显冲突时分开。"
+                + "只有同属工作、购物、生活等宽泛类别不算同一主题，不要强行合并。"
                 + "用户说继续改进某项目、优化该项目的交互方式，也是在追加该项目待办。"
                 + "例：已有Passport待办（闪屏、多行显示、离线录音），"
-                + "输入「请对passport继续改进，优化待办事项的交互方法」必须选择该清单，same_item=true。"
-                + "只有找不到相关项目或主题时才返回 same_item=false。"
+                + "输入「请对passport继续改进，优化待办事项的交互方法」必须选择该清单，same_item=true，"
+                + "old_quote 和 new_quote 可分别用旧卡与输入中实际出现的 Passport 或 passport。"
+                + "若有多个同样合理的目标、指代太模糊或找不到相关主题，返回 same_item=false、target_id 为空。"
                 + "仅当明确请求查资料，或有具体外部问题需要验证时返回 research_needed=true 及 search_query。"
                 + "私人提醒、总结和措辞问题无需查资料。搜索词只能是公开主题，不得含联系人、身份、地址、"
                 + "号码、私有项目名或原始转写。其余布尔值返回 false。", request, 640, 180_000);
@@ -212,11 +261,14 @@ final class ThoughtMemory {
                 + "有旧卡时保留仍有效的信息，按用户明确陈述增量更新。"
                 + "明确的提醒与行动只放入 tasks 数组，保留原有时间表达。"
                 + "body 只写清单之外有价值的背景或补充说明，不重复清单标题、事项、编号列表。"
+                + "不要补写事项的意义、执行步骤、验收标准或用户没说过的背景；去掉嗯、那个等犹豫词即可。"
                 + "旧卡正文中重复清单的内容也删除。全部内容都属于待办时，body 返回空字符串。"
                 + "不要回复用户、解释助手能力或建议用闹钟。勿推测日期、负责人或截止时间。"
                 + "summary 是手持设备显示的简短版，不超过90字且可独立阅读；body 是手机完整版，不超过450字。"
                 + "保留仍相关的引用编号；不要自行补充资料。"
-                + "把当前输入中明确的各项待办放入 tasks 数组，每项含简洁的 text 和逐字引自当前输入的 quote。"
+                + "把当前输入中明确的各项待办放入 tasks 数组，每项含简洁的 text、逐字引自当前输入的 quote 和 existing_id。"
+                + "若新事项与 previous.checklist 中某项只是同义改写或同一行动，existing_id 填那一项的 id，避免重复；"
+                + "确实是新事项则 existing_id 为空字符串，不得猜测或复用不相近事项的 id。"
                 + "多个待办同属一条清单，每项只写一个动作。旧任务由程序保留，无需复述。没有明确待办则返回空数组。"
                 + "checklist_title 用不超过10个字概括清单的时间或主题，如周六待办，日期必须从原文取得。"
                 + "alarms 最多三条，仅用于用户明确希望提醒自己，且日期及时间或时段可确定的事项。"

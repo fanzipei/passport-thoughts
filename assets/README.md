@@ -17,6 +17,8 @@ Store reusable font files and generated font sources in `fonts/`.
 - Check Flash and internal-RAM impact before adding a font; the ESP32-C3 has no PSRAM.
 - Do not commit fonts whose license does not permit redistribution.
 
+`fonts/passport_text_20.c` is the 20 px, 1 bpp offline-thought text font used by `main/voice_qa.c`. It contains ASCII, CJK symbols except the vertical/combining marks U+302A–U+302D and U+3031–U+3032 (which would inflate horizontal line height), U+4E00–U+9FFF, full-width forms, and U+25A0–U+25CF, with Montserrat 20 as fallback. Source: Noto Sans CJK SC Regular from <https://github.com/notofonts/noto-cjk/blob/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf>, licensed under `fonts/passport-menu-OFL.txt`. Reproduce with lv_font_conv 1.5.3: `--font NotoSansCJKsc-Regular.otf --range 0x20-0x7E,0x3000-0x3029,0x302E-0x3030,0x3033-0x303F,0x4E00-0x9FFF,0xFF00-0xFFEF,0x25A0-0x25CF --size 20 --bpp 1 --format lvgl --no-compress --no-kerning --lv-font-name passport_text_20 --lv-fallback lv_font_montserrat_20 --lv-include lvgl.h --output assets/fonts/passport_text_20.c`.
+
 ## Images
 
 Store reusable source images and generated display assets in `images/`.

@@ -277,7 +277,8 @@ final class StudySession {
         int argument = packet.length > 3 ? packet[3] & 255 : 0;
         switch (packet[0]) {
             case 'v':
-                enhancedChecklist = argument == 1;
+                // Version 2 adds continuation metadata and native offline text.
+                enhancedChecklist = argument >= 2;
                 break;
             case 'H':
                 audioReplay = (argument & 8) != 0;
@@ -711,6 +712,17 @@ final class StudySession {
         host.sendStudyPage(frames, id);
     }
 
+    static byte[] checklistMetadata(JSONArray items, int count, int rowStep) {
+        byte[] metadata = {0, (byte) rowStep, 0};
+        for (int i = 0; i < count; i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            if (item.optBoolean("done")) metadata[0] |= 1 << i;
+            if (item.optBoolean("continued")) metadata[2] |= 1 << i;
+        }
+        return metadata;
+    }
+
     private void buildPage(List<byte[]> result, int id, int page, int total, boolean prefetch) {
         int flag = StudyPages.DECK | (prefetch ? StudyPages.PREFETCH : 0) | (grayscalePages ? StudyPages.GRAY : 0);
         JSONObject note = visible.isEmpty() ? null : visible.get(page);
@@ -725,9 +737,10 @@ final class StudySession {
             byte[] header = {'B', (byte) id, (byte)(id >> 8), (byte) page, (byte) total,
                     (byte)(flag | StudyPages.CHECKLIST), rows, (byte) count, (byte) token, (byte)(token >> 8)};
             if (enhancedChecklist) {
-                header = Arrays.copyOf(header, header.length + 1);
-                for (int i = 0; i < count; i++) if (items.optJSONObject(i).optBoolean("done"))
-                    header[header.length - 1] |= 1 << i;
+                byte[] metadata = checklistMetadata(items, count, StudyPages.checklistRowStep(thoughtSize));
+                int offset = header.length;
+                header = Arrays.copyOf(header, offset + metadata.length);
+                System.arraycopy(metadata, 0, header, offset, metadata.length);
             }
             result.add(header);
         } else result.add(new byte[] {'B', (byte) id, (byte)(id >> 8), (byte) page, (byte) total, (byte) flag, rows});

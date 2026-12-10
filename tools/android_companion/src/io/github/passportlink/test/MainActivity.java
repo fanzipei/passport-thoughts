@@ -79,6 +79,7 @@ public final class MainActivity extends Activity {
     private Button scanButton, refreshButton, disconnectButton;
     private boolean visible;
     private String remembered;
+    private int reconnectFailures;
     private int forgetRequest = -1;
     private final Runnable reconnect = this::reconnectRemembered;
 
@@ -159,19 +160,22 @@ public final class MainActivity extends Activity {
             studyStatus("离开录音页面，已取消本次录音。");
         }
         main.removeCallbacks(reconnect);
+        stopScan();
         cancelTagWriter();
     }
 
     @Override public void onResume() {
         super.onResume();
         visible = true;
+        reconnectFailures = 0;
         reconnect.run();
         study.resumeInbox();
     }
 
     private void retryRemembered() {
         main.removeCallbacks(reconnect);
-        if (visible && remembered != null) main.postDelayed(reconnect, 3500);
+        if (visible && remembered != null)
+            main.postDelayed(reconnect, PowerPolicy.reconnectDelay(reconnectFailures++));
     }
 
     @Override public void onDestroy() {
@@ -197,7 +201,7 @@ public final class MainActivity extends Activity {
         if (target.equals(currentAddress) && link != null) {
             if (subscribed) query();
         }
-        else startScan(target);
+        else { reconnectFailures = 0; startScan(target); }
     }
 
     private boolean permitted() {
@@ -218,7 +222,7 @@ public final class MainActivity extends Activity {
         if (code != PERMISSIONS) return;
         String target = pendingPermissionTarget;
         pendingPermissionTarget = null;
-        if (permitted()) startScan(target);
+        if (permitted()) { reconnectFailures = 0; startScan(target); }
         else show("缺少蓝牙权限", "请允许附近设备权限，再扫描或重新碰一下标签。");
     }
 
@@ -273,9 +277,11 @@ public final class MainActivity extends Activity {
             }
         };
         scanning = callback;
+        int scanMode = PowerPolicy.lowLatencyScan(reconnectFailures) ?
+                ScanSettings.SCAN_MODE_LOW_LATENCY : ScanSettings.SCAN_MODE_BALANCED;
         try {
             scanner.startScan(Arrays.asList(filter.build()),
-                    new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), callback);
+                    new ScanSettings.Builder().setScanMode(scanMode).build(), callback);
         } catch (SecurityException e) {
             stopScan();
             show("无法扫描", "请检查蓝牙权限。");
@@ -330,6 +336,7 @@ public final class MainActivity extends Activity {
                 if (code != BluetoothGatt.GATT_SUCCESS || state == BluetoothProfile.STATE_DISCONNECTED) {
                     fail("蓝牙已断开（" + code + "）。可重新扫描或碰一下标签。");
                 } else if (state == BluetoothProfile.STATE_CONNECTED) {
+                    reconnectFailures = 0;
                     show("蓝牙已连接，正在验证", "首次连接可能出现 PIN 配对窗口。");
                     if (!gatt.requestMtu(247)) discoverServices(gatt);
                     else main.postDelayed(() -> { if (gatt == link) discoverServices(gatt); }, 2200);
@@ -858,7 +865,7 @@ public final class MainActivity extends Activity {
         card.addView(detail);
 
         scanButton = button("扫描 Passport", true);
-        scanButton.setOnClickListener(view -> startScan(remembered));
+        scanButton.setOnClickListener(view -> { reconnectFailures = 0; startScan(remembered); });
         devicePane.addView(scanButton);
         deviceList = new LinearLayout(this);
         deviceList.setOrientation(LinearLayout.VERTICAL);
