@@ -15,7 +15,9 @@
 - 添加字库前评估 Flash 与内部 RAM 影响；ESP32-C3 无 PSRAM。
 - 不提交许可不允许分发的字库。
 
-`fonts/passport_text_20.c` 是 `main/voice_qa.c` 用于离线闪念正文的 20 px、1 bpp 字库，包含 ASCII、中文符号（排除会把横排行高异常撑大的竖排/组合符号 U+302A–U+302D、U+3031–U+3032）、U+4E00–U+9FFF、全角字符及 U+25A0–U+25CF，并以 Montserrat 20 作为回退。来源为 Noto Sans CJK SC Regular：<https://github.com/notofonts/noto-cjk/blob/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf>，遵循 `fonts/passport-menu-OFL.txt` 中的许可。使用 lv_font_conv 1.5.3 复现：`--font NotoSansCJKsc-Regular.otf --range 0x20-0x7E,0x3000-0x3029,0x302E-0x3030,0x3033-0x303F,0x4E00-0x9FFF,0xFF00-0xFFEF,0x25A0-0x25CF --size 20 --bpp 1 --format lvgl --no-compress --no-kerning --lv-font-name passport_text_20 --lv-fallback lv_font_montserrat_20 --lv-include lvgl.h --output assets/fonts/passport_text_20.c`。
+`main/voice_qa.c` 在连接手机和离线状态下都使用同一套 19 px 双字库显示闪念。`fonts/passport_text_19.c` 以 2 bpp 保存 3,850 个字符，包括 ASCII 和 GB2312 一级常用汉字 3,755 个，提供更平滑的抗锯齿效果。`fonts/passport_text_fallback_19.c` 以 1 bpp 保存其余 17,533 个旧版字符（包括符号），并回退到 Montserrat 20。两者合计保留旧版符号范围和 U+4E00–U+9FFF 的字符覆盖，仅排除源字体本身缺少的字符，以及会把横排行高异常撑大的竖排/组合符号 U+302A–U+302D、U+3031–U+3032。两个字库都使用 25 px 行高和 6 px 基线，常用字与回退字混排不会改变排版。采用 19 px 栅格尺寸是为了在不减少字符覆盖的前提下，让应用保持在 3 MB 分区内。
+
+来源为 Noto Sans CJK SC Regular：<https://github.com/notofonts/noto-cjk/blob/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf>，遵循 `fonts/passport-menu-OFL.txt` 中的 SIL Open Font License。源字体不提交到仓库。运行 `python tools/generate_passport_text_font.py --font build/passport-text-font/NotoSansCJKsc-Regular.otf --size 19 --output-dir build/generated-thought-fonts-19` 可重新生成两个 LVGL 9 C 字库，再把生成文件复制到 `assets/fonts/`。生成器使用 Pillow/FreeType 和 fontTools，并在写入前校验打包位图及输出源码中的位图数据。
 
 ## 图片（images）
 

@@ -38,5 +38,9 @@ int main(void)
     assert(power_main_loop_wait_ms(false, false) == 250);
     assert(power_main_loop_wait_ms(true, false) == 1000);
     assert(power_main_loop_wait_ms(true, true) == 15);
+    assert(!power_boot_stays_dark(true, false));
+    assert(power_boot_stays_dark(true, true));
+    assert(power_boot_stays_dark(false, false));
+    assert(power_boot_stays_dark(false, true));
     puts("Power policy: display, advertising, connection, sampling and wrap PASS");
 }

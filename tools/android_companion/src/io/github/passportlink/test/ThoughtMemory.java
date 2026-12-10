@@ -312,8 +312,8 @@ final class ThoughtMemory {
     }
 
     private static void addResearch(Context context, JSONObject note, String query, JSONArray sources) throws Exception {
-        StudyClient research = new StudyClient(context);
-        JSONArray incoming = StudyResearch.thoughtSources(query);
+        ThoughtClient research = new ThoughtClient(context);
+        JSONArray incoming = ThoughtResearch.thoughtSources(query);
         if (incoming.length() == 0) throw new java.io.IOException("暂无可用资料。");
         int nextId = 0;
         for (int i = 0; i < sources.length(); i++) nextId = Math.max(nextId, sources.getJSONObject(i).optInt("id"));

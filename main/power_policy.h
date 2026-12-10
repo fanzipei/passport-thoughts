@@ -54,3 +54,10 @@ static inline uint32_t power_main_loop_wait_ms(bool screen_off, bool fast)
 {
     return fast ? 15 : screen_off ? 1000 : 250;
 }
+
+// USB boot may show the prepared frame immediately. On battery, no reset cause
+// other than a subsequently debounced key press is allowed to light the panel.
+static inline bool power_boot_stays_dark(bool usb_host, bool standby_restart)
+{
+    return standby_restart || !usb_host;
+}

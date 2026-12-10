@@ -24,7 +24,6 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -105,15 +104,15 @@ public final class MainActivity extends Activity {
     private byte[] inFlight;
     private int nextId, expectedStatus = -1;
     private boolean subscribed, verified, bondRetry;
-    private boolean studyMode, discovering;
+    private boolean thoughtMode, discovering;
     private int negotiatedMtu = 23;
-    private StudySession study;
-    private LinearLayout studyHistory;
+    private ThoughtSession thoughtSession;
+    private LinearLayout thoughtHistory;
     private final Set<String> expandedThoughts = new HashSet<>();
     private ThoughtSwipeRow openSwipeRow;
-    private TextView studyProgress;
+    private TextView thoughtProgress;
     private TextView deviceShortcut;
-    private EditText studyInput;
+    private EditText thoughtInput;
     private ImageButton voiceButton;
     private PhoneThoughtRecorder phoneRecorder;
     private boolean discardPhoneRecording;
@@ -127,7 +126,7 @@ public final class MainActivity extends Activity {
             if (state == BluetoothDevice.BOND_BONDING) {
                 show("等待蓝牙配对", "如果手机要求 PIN，输入 Passport 屏幕上的六位数字。");
             } else if (state == BluetoothDevice.BOND_BONDED && subscribed && !verified) {
-                main.postDelayed(() -> { if (subscribed) { announceStudy(); if (!verified) query(); } }, 250);
+                main.postDelayed(() -> { if (subscribed) { announceThought(); if (!verified) query(); } }, 250);
             }
         }
     };
@@ -137,7 +136,7 @@ public final class MainActivity extends Activity {
         BluetoothManager manager = getSystemService(BluetoothManager.class);
         bluetooth = manager == null ? null : manager.getAdapter();
         remembered = getPreferences(MODE_PRIVATE).getString("passport", null);
-        study = StudySession.attach(this);
+        thoughtSession = ThoughtSession.attach(this);
         makeScreen();
         IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(bondReceiver, filter, RECEIVER_EXPORTED);
@@ -157,7 +156,7 @@ public final class MainActivity extends Activity {
         if (phoneRecorder != null && !phoneRecorder.isStopping()) {
             discardPhoneRecording = true;
             phoneRecorder.stop();
-            studyStatus("离开录音页面，已取消本次录音。");
+            thoughtStatus("离开录音页面，已取消本次录音。");
         }
         main.removeCallbacks(reconnect);
         stopScan();
@@ -169,7 +168,7 @@ public final class MainActivity extends Activity {
         visible = true;
         reconnectFailures = 0;
         reconnect.run();
-        study.resumeInbox();
+        thoughtSession.resumeInbox();
     }
 
     private void retryRemembered() {
@@ -181,7 +180,7 @@ public final class MainActivity extends Activity {
     @Override public void onDestroy() {
         stopScan();
         closeLink();
-        study.detach(this);
+        thoughtSession.detach(this);
         main.removeCallbacksAndMessages(null);
         unregisterReceiver(bondReceiver);
         super.onDestroy();
@@ -216,7 +215,7 @@ public final class MainActivity extends Activity {
         if (code == MIC_PERMISSION) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
                 startPhoneRecording();
-            else studyStatus("请允许麦克风权限后再录音。");
+            else thoughtStatus("请允许麦克风权限后再录音。");
             return;
         }
         if (code != PERMISSIONS) return;
@@ -374,7 +373,7 @@ public final class MainActivity extends Activity {
                 if (code != BluetoothGatt.GATT_SUCCESS) { fail("设备拒绝订阅状态（" + code + "）。"); return; }
                 subscribed = true;
                 sendNext();
-                main.postDelayed(() -> { if (gatt == link) { announceStudy(); if (expectedStatus == -1) query(); } }, 300);
+                main.postDelayed(() -> { if (gatt == link) { announceThought(); if (expectedStatus == -1) query(); } }, 300);
             });
         }
 
@@ -402,7 +401,7 @@ public final class MainActivity extends Activity {
                         if (gatt.getDevice().getBondState() == BluetoothDevice.BOND_NONE)
                             gatt.getDevice().createBond();
                         else if (gatt.getDevice().getBondState() == BluetoothDevice.BOND_BONDED)
-                            main.postDelayed(() -> { if (gatt == link) { announceStudy(); if (!verified) query(); } }, 500);
+                            main.postDelayed(() -> { if (gatt == link) { announceThought(); if (!verified) query(); } }, 500);
                     }
                 } else if (code != BluetoothGatt.GATT_SUCCESS) {
                     show("暂未读到设备状态", "蓝牙写入错误 " + code + "。可以刷新状态重试。");
@@ -419,8 +418,8 @@ public final class MainActivity extends Activity {
         if (!gatt.discoverServices()) fail("无法发现 Passport 的蓝牙服务。");
     }
 
-    private void announceStudy() {
-        if (subscribed && !studyMode) queue(new byte[] {'M', 0, 0, 1});
+    private void announceThought() {
+        if (subscribed && !thoughtMode) queue(new byte[] {'M', 0, 0, 1});
     }
 
     @SuppressWarnings("deprecation")
@@ -434,13 +433,13 @@ public final class MainActivity extends Activity {
     private void receive(byte[] packet) {
         if (packet.length < 3) return;
         int id = PassportProtocol.requestId(packet);
-        if (packet[0] == 'v' && packet.length == 4) { study.receive(packet); return; }
+        if (packet[0] == 'v' && packet.length == 4) { thoughtSession.receive(packet); return; }
         if (packet[0] == 'b' && packet.length == 4) {
             if (id == forgetRequest) {
                 forgetRequest = -1;
                 if (packet[3] == 1) forgetLocally();
                 else show("未能移除", "请在 Passport 连接时重新尝试。");
-            } else if (!studyMode && id == 0 && packet[3] == 0) {
+            } else if (!thoughtMode && id == 0 && packet[3] == 0) {
                 closeLink();
                 show("这台 Passport 已绑定", "请先在原手机的 App 中移除这台 Passport。");
             }
@@ -448,7 +447,7 @@ public final class MainActivity extends Activity {
         }
         if (packet[0] == 'H' && packet.length == 4) {
             if ((packet[3] & 4) != 0) {
-                studyMode = true;
+                thoughtMode = true;
                 if ((packet[3] & 16) != 0 && !getPreferences(MODE_PRIVATE).getBoolean("hardware_binding", false))
                     getPreferences(MODE_PRIVATE).edit().putBoolean("hardware_binding", true).apply();
                 if (remembered == null && currentAddress != null) {
@@ -456,7 +455,7 @@ public final class MainActivity extends Activity {
                     getPreferences(MODE_PRIVATE).edit().putString("passport", remembered).apply();
                     disconnectButton.setEnabled(true);
                 }
-                study.receive(packet);
+                thoughtSession.receive(packet);
             } else queue(PassportProtocol.frame('I', id));
             if (expectedStatus == -1 || !verified) query();
             return;
@@ -469,7 +468,7 @@ public final class MainActivity extends Activity {
             disconnectButton.setEnabled(true);
             return;
         }
-        if (studyMode) study.receive(packet);
+        if (thoughtMode) thoughtSession.receive(packet);
     }
 
     private void query() {
@@ -484,27 +483,28 @@ public final class MainActivity extends Activity {
         sendNext();
     }
 
-    boolean supportsStudy() { return studyMode && subscribed && link != null; }
-    int studyMtu() { return negotiatedMtu; }
-    void sendStudy(byte[] packet) { if (supportsStudy()) queue(packet); }
+    boolean supportsThought() { return thoughtMode && subscribed && link != null; }
+    int thoughtMtu() { return negotiatedMtu; }
+    void sendThought(byte[] packet) { if (supportsThought()) queue(packet); }
     void clearBackupFrames() {
         outbox.removeIf(packet -> packet[0] == 'j' || packet[0] == 'k' || packet[0] == 'l');
     }
     void prioritizeAudio() {
-        outbox.removeIf(packet -> packet[0] == 'B' || packet[0] == 'C' || packet[0] == 'R' || packet[0] == 'Z' || packet[0] == 'r');
+        outbox.removeIf(packet -> packet[0] == 'N' || packet[0] == 'B' || packet[0] == 'C'
+                || packet[0] == 'R' || packet[0] == 'Z' || packet[0] == 'r');
     }
     void requestAudioFrame(int request, int sequence) {
-        if (!supportsStudy()) return;
+        if (!supportsThought()) return;
         outbox.removeIf(packet -> packet[0] == 'r');
         outbox.addFirst(new byte[] {'r', (byte)request, (byte)(request >> 8), (byte)sequence, (byte)(sequence >> 8)});
         sendNext();
     }
-    void sendStudyPage(List<byte[]> packets, int id) {
-        if (!supportsStudy()) return;
-        outbox.removeIf(packet -> (packet[0] == 'B' || packet[0] == 'C' || packet[0] == 'R' || packet[0] == 'Z')
-                         && PassportProtocol.requestId(packet) != id);
+    void sendThoughtPage(List<byte[]> packets, int id) {
+        if (!supportsThought()) return;
+        outbox.removeIf(packet -> (packet[0] == 'N' || packet[0] == 'B' || packet[0] == 'C'
+                         || packet[0] == 'R' || packet[0] == 'Z') && PassportProtocol.requestId(packet) != id);
         if (outbox.size() + packets.size() > 900) {
-            studyStatus("传输队列已满，请稍后重试。");
+            thoughtStatus("传输队列已满，请稍后重试。");
             return;
         }
         outbox.addAll(packets);
@@ -541,9 +541,9 @@ public final class MainActivity extends Activity {
         inFlight = null;
         outbox.clear();
         subscribed = verified = bondRetry = false;
-        studyMode = discovering = false;
+        thoughtMode = discovering = false;
         negotiatedMtu = 23;
-        study.lostLink();
+        thoughtSession.lostLink();
         expectedStatus = -1;
         currentAddress = null;
         if (refreshButton != null) {
@@ -570,7 +570,7 @@ public final class MainActivity extends Activity {
 
     private void forgetPassport() {
         if (!getPreferences(MODE_PRIVATE).getBoolean("hardware_binding", false)) { forgetLocally(); return; }
-        if (!supportsStudy()) {
+        if (!supportsThought()) {
             show("请先连回 Passport", "连接后才能在手机和 Passport 上一起移除绑定。");
             return;
         }
@@ -694,7 +694,7 @@ public final class MainActivity extends Activity {
 
     private void hideComposerKeyboard() {
         getSystemService(android.view.inputmethod.InputMethodManager.class)
-                .hideSoftInputFromWindow(studyInput.getWindowToken(), 0);
+                .hideSoftInputFromWindow(thoughtInput.getWindowToken(), 0);
     }
 
     private void setVoiceButton(boolean recording) {
@@ -707,7 +707,7 @@ public final class MainActivity extends Activity {
 
     private void togglePhoneRecording() {
         if (phoneRecorder != null) {
-            study.prepareRecordingProcessing();
+            thoughtSession.prepareRecordingProcessing();
             phoneRecorder.stop();
             voiceButton.setEnabled(false);
             return;
@@ -728,11 +728,11 @@ public final class MainActivity extends Activity {
             phoneRecorder = null;
             setVoiceButton(false);
             if (discardPhoneRecording) return;
-            if (audio == null) studyStatus("无法录音，请检查麦克风权限或稍后重试。");
-            else study.enqueuePhoneRecording(audio);
+            if (audio == null) thoughtStatus("无法录音，请检查麦克风权限或稍后重试。");
+            else thoughtSession.enqueuePhoneRecording(audio);
         });
         setVoiceButton(true);
-        studyStatus("手机录音中，点方块结束，最长 30 秒。");
+        thoughtStatus("手机录音中，点方块结束，最长 30 秒。");
         phoneRecorder.start();
     }
 
@@ -801,18 +801,18 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams composeParams = new LinearLayout.LayoutParams(-1, -2);
         composeParams.topMargin = dp(22);
         root.addView(composer, composeParams);
-        studyInput = new EditText(this);
-        studyInput.setHint("记下一条闪念…");
-        studyInput.setMinLines(2);
-        studyInput.setMaxLines(5);
-        studyInput.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
-        studyInput.setBackgroundColor(Color.TRANSPARENT);
-        studyInput.setPadding(dp(3), dp(4), dp(3), dp(4));
-        studyInput.setTextSize(16);
-        studyInput.setTextColor(INK);
-        studyInput.setHintTextColor(MUTED);
-        studyInput.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(500)});
-        composer.addView(studyInput, new LinearLayout.LayoutParams(-1, -2));
+        thoughtInput = new EditText(this);
+        thoughtInput.setHint("记下一条闪念…");
+        thoughtInput.setMinLines(2);
+        thoughtInput.setMaxLines(5);
+        thoughtInput.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        thoughtInput.setBackgroundColor(Color.TRANSPARENT);
+        thoughtInput.setPadding(dp(3), dp(4), dp(3), dp(4));
+        thoughtInput.setTextSize(16);
+        thoughtInput.setTextColor(INK);
+        thoughtInput.setHintTextColor(MUTED);
+        thoughtInput.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(500)});
+        composer.addView(thoughtInput, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout composerActions = new LinearLayout(this);
         composerActions.setGravity(android.view.Gravity.END);
         composer.addView(composerActions, new LinearLayout.LayoutParams(-1, -2));
@@ -824,17 +824,17 @@ public final class MainActivity extends Activity {
         ImageButton research = composerButton(R.drawable.ic_organize_thought, "整理闪念", true);
         research.setOnClickListener(view -> {
             hideComposerKeyboard();
-            if (study.submitText(studyInput.getText().toString())) studyInput.setText("");
+            if (thoughtSession.submitText(thoughtInput.getText().toString())) thoughtInput.setText("");
         });
         composerActions.addView(research, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        studyProgress = text("长按 Passport 的 OK 键可录音", 13, MUTED, false);
-        studyProgress.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        studyProgress.setPadding(dp(2), dp(10), 0, dp(22));
-        root.addView(studyProgress);
+        thoughtProgress = text("长按 Passport 的 OK 键可录音", 13, MUTED, false);
+        thoughtProgress.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        thoughtProgress.setPadding(dp(2), dp(10), 0, dp(22));
+        root.addView(thoughtProgress);
         root.addView(text("我的闪念", 19, INK, true));
-        studyHistory = column();
-        root.addView(studyHistory);
-        studyChanged();
+        thoughtHistory = column();
+        root.addView(thoughtHistory);
+        thoughtChanged();
         ScrollView deviceScroll = new ScrollView(this);
         LinearLayout devicePane = column();
         devicePane.setPadding(dp(22), dp(4), dp(22), dp(20));
@@ -890,7 +890,7 @@ public final class MainActivity extends Activity {
         devicePane.addView(nfcStatus);
     }
 
-    void studyStatus(String value) { if (studyProgress != null) studyProgress.setText(value); }
+    void thoughtStatus(String value) { if (thoughtProgress != null) thoughtProgress.setText(value); }
 
     void allowProcessingNotifications() {
         if (!visible || Build.VERSION.SDK_INT < 33
@@ -900,16 +900,16 @@ public final class MainActivity extends Activity {
         requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 13);
     }
 
-    void studyChanged() {
-        if (studyHistory == null) return;
+    void thoughtChanged() {
+        if (thoughtHistory == null) return;
         openSwipeRow = null;
-        studyHistory.removeAllViews();
-        expandedThoughts.removeIf(id -> study.note(id) == null);
-        java.util.List<JSONObject> entries = study.history();
+        thoughtHistory.removeAllViews();
+        expandedThoughts.removeIf(id -> thoughtSession.note(id) == null);
+        java.util.List<JSONObject> entries = thoughtSession.history();
         if (entries.isEmpty()) {
             TextView empty = text("还没有闪念", 15, MUTED, false);
             empty.setPadding(0, dp(20), 0, dp(20));
-            studyHistory.addView(empty);
+            thoughtHistory.addView(empty);
         }
         for (JSONObject deck : entries) {
             String id = deck.optString("id");
@@ -951,20 +951,20 @@ public final class MainActivity extends Activity {
             preview.setOnLongClickListener(view -> swipe.toggleActions());
             detail.setOnClickListener(toggleDetails);
             swipeAction(rail, deck.optBoolean("pinned") ? "取消置顶" : "置顶", 0xffeae7f8, ACCENT,
-                    () -> study.togglePinnedNote(id));
+                    () -> thoughtSession.togglePinnedNote(id));
             swipeAction(rail, "编辑", 0xffe9ebf2, INK, () -> { swipe.close(); editThought(id); });
             swipeAction(rail, "删除", 0xfffae6ea, 0xff952f46, () -> {
                 swipe.close();
                 new AlertDialog.Builder(this).setTitle("删除这条闪念？").setMessage(ThoughtMemory.shortVersion(deck))
                         .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, choice) -> {
                             expandedThoughts.remove(id);
-                            study.deleteNote(id);
+                            thoughtSession.deleteNote(id);
                         }).show();
             });
-            studyHistory.addView(swipe);
+            thoughtHistory.addView(swipe);
             android.view.View separator = new android.view.View(this);
             separator.setBackgroundColor(RULE);
-            studyHistory.addView(separator, new LinearLayout.LayoutParams(-1, dp(1)));
+            thoughtHistory.addView(separator, new LinearLayout.LayoutParams(-1, dp(1)));
         }
     }
 
@@ -1013,13 +1013,13 @@ public final class MainActivity extends Activity {
             label.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
             mark.setOnCheckedChangeListener((view, checked) -> {
-                if (study.editChecklist(noteId, itemId, checked ? ThoughtChecklist.COMPLETE : ThoughtChecklist.REOPEN))
-                    study.openOnPassport(noteId);
+                if (thoughtSession.editChecklist(noteId, itemId, checked ? ThoughtChecklist.COMPLETE : ThoughtChecklist.REOPEN))
+                    thoughtSession.openOnPassport(noteId);
             });
             row.addView(action("删除", view -> new AlertDialog.Builder(this).setTitle("删除这项待办？")
                     .setMessage(item.optString("text")).setNegativeButton("取消", null)
                     .setPositiveButton("删除", (dialog, which) -> {
-                        if (study.editChecklist(noteId, itemId, ThoughtChecklist.DELETE)) study.openOnPassport(noteId);
+                        if (thoughtSession.editChecklist(noteId, itemId, ThoughtChecklist.DELETE)) thoughtSession.openOnPassport(noteId);
                     }).show()));
             detail.addView(row);
         }
@@ -1039,18 +1039,18 @@ public final class MainActivity extends Activity {
             if (source == null || !source.optString("url").startsWith("https://")) continue;
             detail.addView(action("[" + source.optInt("id") + "] " + ThoughtPlainText.clean(source.optString("title")), view -> {
                 try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(source.optString("url")))); }
-                catch (android.content.ActivityNotFoundException ignored) { studyStatus("手机没有可以打开来源的浏览器。"); }
+                catch (android.content.ActivityNotFoundException ignored) { thoughtStatus("手机没有可以打开来源的浏览器。"); }
             }));
         }
         detail.addView(action("在 Passport 打开", view -> {
-            if (supportsStudy()) study.openOnPassport(note.optString("id"));
-            else studyStatus("请先连接 Passport。");
+            if (supportsThought()) thoughtSession.openOnPassport(note.optString("id"));
+            else thoughtStatus("请先连接 Passport。");
         }), new LinearLayout.LayoutParams(-2, -2));
         return detail;
     }
 
     private void editThought(String id) {
-        JSONObject note = study.note(id);
+        JSONObject note = thoughtSession.note(id);
         if (note == null) return;
         ScrollView scroll = new ScrollView(this);
         LinearLayout fields = new LinearLayout(this);
@@ -1069,14 +1069,14 @@ public final class MainActivity extends Activity {
             }
             try {
                 expandedThoughts.add(id);
-                if (study.editNote(id, body.getText().toString(), summary.getText().toString())) {
+                if (thoughtSession.editNote(id, body.getText().toString(), summary.getText().toString())) {
                     editor.dismiss();
                 } else {
                     expandedThoughts.remove(id);
                     editor.dismiss();
-                    studyStatus("这条闪念已删除。");
+                    thoughtStatus("这条闪念已删除。");
                 }
-            } catch (org.json.JSONException e) { studyStatus("无法保存闪念。"); }
+            } catch (org.json.JSONException e) { thoughtStatus("无法保存闪念。"); }
         });
     }
 
@@ -1092,49 +1092,6 @@ public final class MainActivity extends Activity {
         field.setText(value);
         fields.addView(field);
         return field;
-    }
-
-    private void addCardFormat(LinearLayout content, JSONObject card) {
-        JSONObject table = card.optJSONObject("table"), math = card.optJSONObject("formula");
-        JSONArray diagram = card.optJSONArray("diagram");
-        if (table != null) {
-            JSONArray heads = table.optJSONArray("headers"), rows = table.optJSONArray("rows");
-            if (heads == null || rows == null) return;
-            for (int i = 0; i <= rows.length(); i++) {
-                JSONArray cells = i == 0 ? heads : rows.optJSONArray(i - 1);
-                if (cells == null) continue;
-                LinearLayout row = new LinearLayout(this);
-                row.setBackgroundColor(i == 0 ? 0xffdfe9e2 : i % 2 == 0 ? 0xfff4f5f0 : Color.WHITE);
-                for (int j = 0; j < cells.length(); j++) {
-                    TextView cell = text(cells.optString(j), 13, INK, i == 0);
-                    cell.setPadding(dp(4), dp(6), dp(4), dp(6));
-                    row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
-                }
-                content.addView(row);
-            }
-        } else if (math != null) {
-            String expression = math.optString("expression");
-            if (expression.isEmpty()) expression = math.optString("left") + " (" + math.optString("numerator")
-                    + ") / (" + math.optString("denominator") + ") " + math.optString("right");
-            content.addView(text(expression, 20, INK, true));
-        } else if (card.has("image")) {
-            try {
-                byte[] data = android.util.Base64.decode(card.optString("image"), android.util.Base64.DEFAULT);
-                ImageView image = new ImageView(this);
-                image.setAdjustViewBounds(true);
-                image.setMaxHeight(dp(180));
-                image.setImageBitmap(BitmapFactory.decodeByteArray(data, 0, data.length));
-                content.addView(image, new LinearLayout.LayoutParams(-1, -2));
-                content.addView(text(card.optString("caption"), 13, MUTED, false));
-            } catch (IllegalArgumentException ignored) {}
-        } else if (diagram != null) {
-            StringBuilder flow = new StringBuilder();
-            for (int i = 0; i < diagram.length(); i++) {
-                if (i != 0) flow.append(" → ");
-                flow.append(diagram.optString(i));
-            }
-            content.addView(text(flow.toString(), 15, INK, true));
-        }
     }
 
     private void show(String title, String explanation) {

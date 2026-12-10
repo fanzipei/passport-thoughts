@@ -2,11 +2,11 @@
 
 # Passport Thoughts for Android
 
-Hold OK for one second while the screen is on to record, then release it to finish. Each recording lasts up to 30 seconds. The Android app uses MyLLM for transcription and organization and uses the research provider configured in `.env` for public background. It can merge a new recording into a matching card.
+Hold OK for one second while the screen is on to record, then release it to finish. Each recording lasts up to 30 seconds. The Android app uses MyLLM for transcription and organization and uses the research provider configured in `.env` for public background. It can merge a new recording into a matching thought. The phone sends only text, newlines, and checklist markers; Passport renders both connected and offline pages natively.
 
 On Passport, Up and Down move between single-page summaries. Short OK opens the action menu. Select Pin or Unpin to change priority. Delete requires confirmation. The phone displays the longer note and its source links.
 
-Passport turns off its display after 30 seconds of inactivity. After two more minutes of idle time, it can enter deep sleep. An active computer USB connection keeps the device available with its screen off. The first function-key press from a black screen wakes it. Release the key before pressing again.
+Passport turns off its display after 20 seconds of inactivity. On battery power, it can enter deep sleep after another 60 seconds of idle time. An active computer USB connection keeps the device available with its screen off. The first function-key press from a black screen wakes it. Release the key before pressing again.
 
 Build with `tools/android_companion/build.ps1` and `tools/android_companion/build.ps1 -LocalProvisioning`. Run `python tools/android_companion/provision_model.py <adb-device>` with `MYLLM_API_KEY` in the calling environment to provision MyLLM and the research settings from `.env`. The provisioning process keeps credentials in app-private storage and installs `build/android-companion/Passport-Thoughts.apk`.
 

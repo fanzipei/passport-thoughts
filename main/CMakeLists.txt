@@ -5,5 +5,6 @@ idf_component_register(
 )
 target_sources(${COMPONENT_LIB} PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../assets/fonts/passport_menu_20.c"
-    "${CMAKE_CURRENT_LIST_DIR}/../assets/fonts/passport_text_20.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../assets/fonts/passport_text_19.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../assets/fonts/passport_text_fallback_19.c"
 )

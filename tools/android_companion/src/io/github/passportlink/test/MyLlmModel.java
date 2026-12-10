@@ -30,7 +30,7 @@ final class MyLlmModel {
         File file = new File(context.getFilesDir(), "myllm-key");
         if (!file.isFile()) throw missingKey();
         try (FileInputStream input = new FileInputStream(file)) {
-            return new MyLlmModel(new String(StudyClient.read(input, 4096), StandardCharsets.UTF_8));
+            return new MyLlmModel(new String(ThoughtClient.read(input, 4096), StandardCharsets.UTF_8));
         }
     }
 
@@ -70,11 +70,11 @@ final class MyLlmModel {
         java.util.Map<String, String> headers = Collections.singletonMap("Authorization", "Bearer " + key);
         long start = android.os.SystemClock.elapsedRealtime();
         JSONObject result;
-        try { result = StudyClient.request(ENDPOINT, headers, payload, timeout); }
+        try { result = ThoughtClient.request(ENDPOINT, headers, payload, timeout); }
         catch (java.net.SocketException | java.net.UnknownHostException first) {
             if (Thread.currentThread().isInterrupted() || android.os.SystemClock.elapsedRealtime() - start > 12_000)
                 throw first;
-            result = StudyClient.request(ENDPOINT, headers, payload,
+            result = ThoughtClient.request(ENDPOINT, headers, payload,
                     timeout - (int)(android.os.SystemClock.elapsedRealtime() - start));
         }
         JSONObject choice = result.getJSONArray("choices").getJSONObject(0);

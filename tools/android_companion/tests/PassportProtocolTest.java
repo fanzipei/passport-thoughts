@@ -1,8 +1,6 @@
 package io.github.passportlink.test;
 
 import java.util.Arrays;
-import java.io.ByteArrayOutputStream;
-import java.util.Random;
 
 public final class PassportProtocolTest {
     public static void main(String[] args) {
@@ -21,29 +19,6 @@ public final class PassportProtocolTest {
         assert "Wi-Fi · 192.168.1.42".equals(PassportProtocol.networkStatus(
             new byte[] {'w', 1, 0, 2, 0, (byte) 192, (byte) 168, 1, 42}));
         assert PassportProtocol.networkStatus(new byte[] {'w', 1, 0}) == null;
-        Random random = new Random(12);
-        for (int size : new int[] {0, 1, 127, 128, 129, 6264, 8816}) {
-            byte[] bitmap = new byte[size];
-            random.nextBytes(bitmap);
-            assert Arrays.equals(bitmap, unpack(StudySession.pack(bitmap)));
-            Arrays.fill(bitmap, (byte) 0xff);
-            assert Arrays.equals(bitmap, unpack(StudySession.pack(bitmap)));
-        }
         System.out.println("NFC URI and device-status protocol: PASS");
-    }
-
-    private static byte[] unpack(byte[] packed) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (int i = 0; i < packed.length;) {
-            int control = packed[i++] & 255;
-            if (control >= 128) {
-                int value = packed[i++] & 255;
-                for (int count = 0; count < control - 128 + 3; count++) out.write(value);
-            } else {
-                out.write(packed, i, control + 1);
-                i += control + 1;
-            }
-        }
-        return out.toByteArray();
     }
 }

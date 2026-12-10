@@ -2,11 +2,11 @@
 
 # Passport 闪念安卓 App
 
-屏幕亮起时，按住 OK 一秒开始录音，松开结束，单次最长 30 秒。安卓 App 通过 MyLLM 转写和整理，查找公开资料时使用 `.env` 配置的研究模型。新录音可以合并进匹配的旧卡片。
+屏幕亮起时，按住 OK 一秒开始录音，松开结束，单次最长 30 秒。安卓 App 通过 MyLLM 转写和整理，查找公开资料时使用 `.env` 配置的研究模型。新录音可以合并进匹配的旧闪念。手机只发送文本、换行和待办符号，连接与离线页面都由 Passport 原生排版。
 
 Passport 的上下键切换单页摘要。短按 OK 打开操作菜单，可以置顶或取消置顶。删除须再次确认。手机上可以查看相对完整的正文和资料链接。
 
-Passport 在 30 秒无操作后关屏，再空闲两分钟后可进入深睡。电脑 USB 已连接时，熄屏后仍保持连接。黑屏后的第一次功能键按下只亮屏，松开后再按即可操作。
+Passport 在 20 秒无操作后关屏，电池供电时再空闲 60 秒可进入深睡。电脑 USB 已连接时，熄屏后仍保持连接。黑屏后的第一次功能键按下只亮屏，松开后再按即可操作。
 
 用 `tools/android_companion/build.ps1` 和 `tools/android_companion/build.ps1 -LocalProvisioning` 构建。在调用环境设置 `MYLLM_API_KEY` 后运行 `python tools/android_companion/provision_model.py <adb-device>`，配置 MyLLM 和 `.env` 里的研究模型。密钥保存在 App 私有存储，并安装正式包 `build/android-companion/Passport-Thoughts.apk`。
 

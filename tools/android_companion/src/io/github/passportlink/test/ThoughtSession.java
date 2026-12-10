@@ -9,7 +9,6 @@ import android.os.Looper;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -23,10 +22,10 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-final class StudySession {
+final class ThoughtSession {
     private static final int PAGE_LIMIT = 250;
     private static final long AUDIO_IDLE_MS = 45_000;
-    private static StudySession retained;
+    private static ThoughtSession retained;
     private MainActivity host;
     private final Context context;
     private final SharedPreferences preferences;
@@ -49,13 +48,10 @@ final class StudySession {
     private final ThoughtBackupSync backup = new ThoughtBackupSync(main, () -> host, this::history,
             this::busyForBackup);
     private boolean audioReplay, running, closed, keepingAlive;
-    private boolean grayscalePages;
     private String processingStage;
     private long stageStarted;
     private final Runnable showElapsed = this::showElapsed;
-    private boolean expandedBackup;
-    private boolean enhancedChecklist;
-    private int thoughtSize;
+    private boolean nativePages;
     private int nextChecklistToken;
     private final java.util.LinkedHashMap<Integer, ChecklistPage> checklistPages = new java.util.LinkedHashMap<>();
     private static final class ChecklistPage {
@@ -68,18 +64,26 @@ final class StudySession {
     }
     private String statusText;
 
-    static StudySession attach(MainActivity host) {
-        if (retained == null) retained = new StudySession(host);
+    static ThoughtSession attach(MainActivity host) {
+        if (retained == null) retained = new ThoughtSession(host);
         retained.host = host;
         return retained;
     }
 
-    private StudySession(MainActivity host) {
+    private ThoughtSession(MainActivity host) {
         this.host = host;
         context = host.getApplicationContext();
         inbox = new ThoughtInbox(new File(context.getFilesDir(), "thought-inbox"));
-        preferences = context.getSharedPreferences("passport_study", 0);
-        thoughtSize = preferences.getInt("passport_thought_size", StudyPages.DEFAULT_THOUGHT_SIZE);
+        SharedPreferences legacy = context.getSharedPreferences("passport_study", 0);
+        preferences = context.getSharedPreferences("passport_thoughts", 0);
+        if (!preferences.contains("thoughts") && legacy.contains("thoughts")) {
+            SharedPreferences.Editor migration = preferences.edit()
+                    .putString("thoughts", legacy.getString("thoughts", "[]"));
+            for (java.util.Map.Entry<String, ?> entry : legacy.getAll().entrySet())
+                if (entry.getKey().startsWith("received_") && entry.getValue() instanceof Boolean)
+                    migration.putBoolean(entry.getKey(), (Boolean) entry.getValue());
+            migration.apply();
+        }
         try { history = new JSONArray(preferences.getString("thoughts", "[]")); }
         catch (Exception ignored) { history = new JSONArray(); }
 
@@ -88,13 +92,13 @@ final class StudySession {
     List<JSONObject> history() { return ThoughtMemory.ordered(history); }
 
     private void refreshPages() {
-        List<JSONObject> ordered = expandedBackup ? StudyPages.thoughtPages(history(), thoughtSize) : history();
+        List<JSONObject> ordered = history();
         visible = ordered.subList(0, Math.min(PAGE_LIMIT, ordered.size()));
     }
 
     private void save() {
         preferences.edit().putString("thoughts", history.toString()).apply();
-        if (host != null) host.studyChanged();
+        if (host != null) host.thoughtChanged();
         backup.changed();
     }
 
@@ -173,8 +177,8 @@ final class StudySession {
 
     private void notifyPassportChanged() {
         main.removeCallbacks(refreshPassport);
-        if (!supportsStudy()) return;
-        host.sendStudy(new byte[] {'Y', 0, 0, (byte) 255});
+        if (!supportsThought()) return;
+        host.sendThought(new byte[] {'Y', 0, 0, (byte) 255});
         main.postDelayed(refreshPassport, 3000);
     }
 
@@ -208,9 +212,7 @@ final class StudySession {
     }
     void lostLink() {
         linkVersion++;
-        grayscalePages = false;
-        expandedBackup = false;
-        enhancedChecklist = false;
+        nativePages = false;
         checklistPages.clear();
         backup.disconnect();
         main.removeCallbacks(refreshPassport);
@@ -239,11 +241,11 @@ final class StudySession {
         main.removeCallbacksAndMessages(null);
     }
 
-    private boolean supportsStudy() { return host != null && host.supportsStudy(); }
+    private boolean supportsThought() { return host != null && host.supportsThought(); }
 
     private void status(String value) {
         statusText = value;
-        if (host != null) host.studyStatus(value);
+        if (host != null) host.thoughtStatus(value);
     }
 
     private void stage(String value) {
@@ -268,7 +270,7 @@ final class StudySession {
         int index = 0;
         while (index < Math.min(PAGE_LIMIT, ordered.size()) && !noteId.equals(ordered.get(index).optString("id"))) index++;
         if (index >= Math.min(PAGE_LIMIT, ordered.size())) { status("这条闪念暂不在 Passport 的浏览范围。"); return; }
-        if (supportsStudy()) host.sendStudy(new byte[] {'Y', 0, 0, (byte) index});
+        if (supportsThought()) host.sendThought(new byte[] {'Y', 0, 0, (byte) index});
     }
 
     void receive(byte[] packet) {
@@ -277,15 +279,16 @@ final class StudySession {
         int argument = packet.length > 3 ? packet[3] & 255 : 0;
         switch (packet[0]) {
             case 'v':
-                // Version 2 adds continuation metadata and native offline text.
-                enhancedChecklist = argument >= 2;
+                nativePages = argument >= 3;
                 break;
             case 'H':
                 audioReplay = (argument & 8) != 0;
-                grayscalePages = (argument & StudyPages.GRAY) != 0;
-                expandedBackup = (argument & StudyPages.CHECKLIST) != 0;
-                backup.setAvailable((argument & 32) != 0, grayscalePages, expandedBackup,
-                        enhancedChecklist, thoughtSize);
+                if (!nativePages) {
+                    status("Passport 固件过旧，请升级后再连接。");
+                    error(id);
+                    break;
+                }
+                backup.setAvailable((argument & 32) != 0);
                 // falls through
             case 'G':
                 main.removeCallbacks(refreshPassport);
@@ -299,16 +302,7 @@ final class StudySession {
                 break;
             case 'F': change(id, argument, false); break;
             case 'D': change(id, argument, true); break;
-            case 'g':
-                if (packet.length != 5 || (packet[4] != 1 && packet[4] != -1)) { error(id); break; }
-                int size = Math.max(StudyPages.MIN_THOUGHT_SIZE, Math.min(StudyPages.MAX_THOUGHT_SIZE, thoughtSize + packet[4]));
-                if (size != thoughtSize) {
-                    thoughtSize = size;
-                    preferences.edit().putInt("passport_thought_size", size).apply();
-                    backup.setSize(size);
-                }
-                page(id, argument, false);
-                break;
+            case 'g': page(id, argument, false); break;
             case 'u':
                 if (packet.length != 7 || packet[6] < 1 || packet[6] > 3) { error(id); break; }
                 ChecklistPage shown = checklistPages.get(argument | ((packet[4] & 255) << 8));
@@ -390,7 +384,7 @@ final class StudySession {
             clearAudio();
             if (token == null) start(null, recording, id);
             else saveRecording(token, recording, () -> {
-                if (host != null && linkVersion == version) host.sendStudy(PassportProtocol.frame('a', id));
+                if (host != null && linkVersion == version) host.sendThought(PassportProtocol.frame('a', id));
             }, "手机保存失败，录音仍在 Passport 上。");
         } else if (audio.missing() < 0) {
             main.removeCallbacks(retryAudio);
@@ -475,7 +469,7 @@ final class StudySession {
             if (preferences.getBoolean("received_" + token, false)) { file.delete(); continue; }
             if (deferred.contains(token)) continue;
             try (FileInputStream input = new FileInputStream(file)) {
-                start(null, StudyClient.read(input, ThoughtAudio.MAX_BYTES), -1, file);
+                start(null, ThoughtClient.read(input, ThoughtAudio.MAX_BYTES), -1, file);
                 return;
             } catch (IOException e) {
                 deferred.add(token);
@@ -589,7 +583,7 @@ final class StudySession {
                         status(changed ? (edit.operation == ThoughtChecklist.DELETE ? "已删除待办。"
                                 : edit.operation == ThoughtChecklist.REOPEN ? "已恢复为待办。" : "待办已标为完成。")
                                 : "没有找到唯一匹配的待办，请补充日期或清单主题。");
-                        if (replyId >= 0 && linkVersion == startedOn && supportsStudy()) {
+                        if (replyId >= 0 && linkVersion == startedOn && supportsThought()) {
                             if (changed) {
                                 refreshPages();
                                 page(replyId, visibleIndex(edit.noteId), false);
@@ -649,10 +643,10 @@ final class StudySession {
                     status(!completed ? "Qwen 整理未完成，已保留原文。"
                             : note.optBoolean("research_pending") ? "闪念已保存，资料补充暂未完成。"
                             : "闪念已保存。");
-                    if (replyId >= 0 && linkVersion == startedOn && supportsStudy()) {
+                    if (replyId >= 0 && linkVersion == startedOn && supportsThought()) {
                         refreshPages();
                         page(replyId, visibleIndex(note.optString("id")), false);
-                    } else if (replyId < 0 && audio == null && supportsStudy()) {
+                    } else if (replyId < 0 && audio == null && supportsThought()) {
                         openOnPassport(note.optString("id"));
                     }
                     finishInbox(pending);
@@ -660,7 +654,7 @@ final class StudySession {
                 });
             } catch (Exception | LinkageError e) {
                 StackTraceElement[] trace = e.getStackTrace();
-                android.util.Log.w("PassportStudy", stage + ": " + e.getClass().getSimpleName() +
+                android.util.Log.w("PassportThoughts", stage + ": " + e.getClass().getSimpleName() +
                         (trace.length == 0 ? "" : " at " + trace[0]));
                 String fallback = "FireRed speech recognition".equals(stage)
                         ? (pending == null ? "FireRed 语音识别暂未完成。" : "语音识别超时或连接中断，已保留录音。重新打开闪念可重试。")
@@ -683,33 +677,29 @@ final class StudySession {
         if (closed) return;
         running = false;
         status("这段录音没有可保存的内容，已跳过。");
-        if (replyId >= 0 && version == linkVersion && supportsStudy())
-            host.sendStudy(new byte[] {'!', (byte) replyId, (byte) (replyId >> 8), 1});
+        if (replyId >= 0 && version == linkVersion && supportsThought())
+            host.sendThought(new byte[] {'!', (byte) replyId, (byte) (replyId >> 8), 1});
         finishInbox(pending);
         continueInbox();
     }
 
     private void keepAlive(int request, int version) {
-        if (!running || version != linkVersion || !supportsStudy()) return;
-        host.sendStudy(PassportProtocol.frame('T', request));
+        if (!running || version != linkVersion || !supportsThought()) return;
+        host.sendThought(PassportProtocol.frame('T', request));
         main.postDelayed(() -> keepAlive(request, version), 20000);
     }
 
     private void error(int id) {
-        if (supportsStudy()) host.sendStudy(PassportProtocol.frame('!', id));
+        if (supportsThought()) host.sendThought(PassportProtocol.frame('!', id));
     }
 
     private void page(int id, int index, boolean prefetch) {
-        if (!supportsStudy()) return;
+        if (!supportsThought() || prefetch) return;
         int total = Math.max(1, visible.size());
-        if (index >= total) {
-            if (prefetch) return;
-            index = 0;
-        }
+        if (index >= total) index = 0;
         List<byte[]> frames = new ArrayList<>();
-        buildPage(frames, id, index, total, prefetch);
-        if (!prefetch && index + 1 < total) buildPage(frames, id, index + 1, total, true);
-        host.sendStudyPage(frames, id);
+        buildPage(frames, id, index, total);
+        host.sendThoughtPage(frames, id);
     }
 
     static byte[] checklistMetadata(JSONArray items, int count, int rowStep) {
@@ -723,67 +713,35 @@ final class StudySession {
         return metadata;
     }
 
-    private void buildPage(List<byte[]> result, int id, int page, int total, boolean prefetch) {
-        int flag = StudyPages.DECK | (prefetch ? StudyPages.PREFETCH : 0) | (grayscalePages ? StudyPages.GRAY : 0);
+    private int registerChecklist(JSONObject note, JSONArray items, int count) {
+        int token = ++nextChecklistToken & 65535;
+        checklistPages.put(token, new ChecklistPage(note, items, count));
+        if (checklistPages.size() > 250) checklistPages.remove(checklistPages.keySet().iterator().next());
+        return token;
+    }
+
+    private void buildPage(List<byte[]> result, int id, int page, int total) {
         JSONObject note = visible.isEmpty() ? null : visible.get(page);
         byte rows = (byte)(note == null ? 0 : note.optBoolean("pinned") ? 2 : 1);
-        JSONArray items = expandedBackup ? ThoughtChecklist.items(note) : new JSONArray();
+        JSONArray items = note == null ? new JSONArray() : ThoughtChecklist.items(note);
         if (items.length() == 1 && !note.optBoolean("passport_checklist_page")) items = new JSONArray();
         int count = Math.min(items.length(), ThoughtChecklist.PASSPORT_LIMIT);
-        if (count > 0) {
-            int token = ++nextChecklistToken & 65535;
-            checklistPages.put(token, new ChecklistPage(note, items, count));
-            if (checklistPages.size() > 250) checklistPages.remove(checklistPages.keySet().iterator().next());
-            byte[] header = {'B', (byte) id, (byte)(id >> 8), (byte) page, (byte) total,
-                    (byte)(flag | StudyPages.CHECKLIST), rows, (byte) count, (byte) token, (byte)(token >> 8)};
-            if (enhancedChecklist) {
-                byte[] metadata = checklistMetadata(items, count, StudyPages.checklistRowStep(thoughtSize));
-                int offset = header.length;
-                header = Arrays.copyOf(header, offset + metadata.length);
-                System.arraycopy(metadata, 0, header, offset, metadata.length);
-            }
-            result.add(header);
-        } else result.add(new byte[] {'B', (byte) id, (byte)(id >> 8), (byte) page, (byte) total, (byte) flag, rows});
-        byte[] raw = StudyPages.thought(note == null ? null : ThoughtMemory.shortVersion(note), items,
-                enhancedChecklist && count > 0 ? ThoughtChecklist.title(note) : null,
-                enhancedChecklist ? thoughtSize : StudyPages.DEFAULT_THOUGHT_SIZE, grayscalePages);
-        byte[] packed = pack(raw);
-        boolean compressed = packed.length < raw.length;
-        byte[] wire = compressed ? packed : raw;
-        int chunk = host.studyMtu() - 6;
-        for (int offset = 0; offset < wire.length; offset += chunk) {
-            int size = Math.min(chunk, wire.length - offset);
-            byte[] part = Arrays.copyOf(PassportProtocol.frame(compressed ? 'R' : 'C', id), size + 3);
-            System.arraycopy(wire, offset, part, 3, size);
+        int token = count > 0 ? registerChecklist(note, items, count) : 0;
+        byte[] text = ThoughtBackupSync.nativeText(note).getBytes(StandardCharsets.UTF_8);
+        if (text.length > 2110) { error(id); return; }
+        byte[] metadata = checklistMetadata(items, count, 0);
+        byte[] header = {'N', (byte) id, (byte)(id >> 8), (byte) page, (byte) total,
+                (byte)(16 | (count > 0 ? 128 : 0)), rows, (byte) count,
+                (byte) token, (byte)(token >> 8), metadata[0], 0, metadata[2],
+                (byte) text.length, (byte)(text.length >> 8)};
+        result.add(header);
+        int chunk = host.thoughtMtu() - 6;
+        for (int offset = 0; offset < text.length; offset += chunk) {
+            int size = Math.min(chunk, text.length - offset);
+            byte[] part = Arrays.copyOf(PassportProtocol.frame('C', id), size + 3);
+            System.arraycopy(text, offset, part, 3, size);
             result.add(part);
         }
         result.add(PassportProtocol.frame('Z', id));
-    }
-
-    static byte[] pack(byte[] input) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        int literal = 0;
-        for (int i = 0; i < input.length;) {
-            int end = i + 1;
-            while (end < Math.min(input.length, i + 130) && input[end] == input[i]) end++;
-            if (end - i >= 3) {
-                if (i > literal) {
-                    out.write(i - literal - 1);
-                    out.write(input, literal, i - literal);
-                }
-                out.write(0x80 | (end - i - 3));
-                out.write(input[i]);
-                literal = i = end;
-            } else if (++i - literal == 128) {
-                out.write(127);
-                out.write(input, literal, 128);
-                literal = i;
-            }
-        }
-        if (literal < input.length) {
-            out.write(input.length - literal - 1);
-            out.write(input, literal, input.length - literal);
-        }
-        return out.toByteArray();
     }
 }

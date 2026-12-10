@@ -32,7 +32,7 @@ def install(adb, device, env):
         raise SystemExit("Build both the runtime APK and the LocalProvisioning variant first.")
     subprocess.run([*command, "install", "--no-incremental", "-r", str(staging_apk)], check=True)
     try:
-        for name, data in (("myllm-key", myllm_key), ("study-model.json", json.dumps(settings))):
+        for name, data in (("myllm-key", myllm_key), ("thought-model.json", json.dumps(settings))):
             write = f"umask 077; mkdir -p files && cat > files/{name}.in && mv files/{name}.in files/{name}"
             subprocess.run([*command, "shell", "-T", f"run-as {PACKAGE} sh -c '{write}'"],
                            input=data.encode(), check=True)

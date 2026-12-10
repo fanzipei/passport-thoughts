@@ -12,6 +12,14 @@ int main(void)
     assert(native_text_item_body("\xe2\x96\xa1 task", NATIVE_TEXT_TODO)[0] == 't');
     assert(native_text_line_space(25) == 5);
     assert(native_text_line_space(20) == 4);
+    assert(native_text_title_y(58) == 63);
+    assert(native_text_viewport_y(58, 0) == 68);
+    assert(native_text_viewport_y(58, 1) == 92);
+    assert(native_text_viewport_height(232, 0) == 212);
+    assert(native_text_viewport_height(232, 1) == 194);
+    assert(native_text_title_y(58) + NATIVE_TEXT_TITLE_HEIGHT == native_text_viewport_y(58, 1));
+    assert(native_text_scroll_offset(0, -194, 354, 194) == -160);
+    assert(native_text_scroll_offset(-160, 0, 354, 194) == -160);
     assert(native_text_scroll_offset(0, -162, 354, 192) == -162);
     assert(native_text_scroll_offset(-100, -162, 354, 192) == -162);
     assert(native_text_scroll_offset(-162, 162, 354, 192) == 0);

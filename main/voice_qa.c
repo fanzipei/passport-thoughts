@@ -44,7 +44,7 @@
 #include "native_text_layout.h"
 
 LV_FONT_DECLARE(passport_menu_20);
-LV_FONT_DECLARE(passport_text_20);
+LV_FONT_DECLARE(passport_text_19);
 
 #define PAGE_W (BSP_LCD_W - 24)
 #define PAGE_H (BSP_LCD_H - 88)
@@ -71,8 +71,8 @@ LV_FONT_DECLARE(passport_text_20);
 #define PAGE_FOLLOW 1u
 #define PAGE_PREFETCH 2u
 #define PAGE_LOCAL_PICK 4u
-#define PAGE_STUDY_LIBRARY 8u
-#define PAGE_STUDY_DECK 16u
+#define PAGE_THOUGHT_LIBRARY 8u
+#define PAGE_THOUGHT_DECK 16u
 #define PAGE_WIDE 32u
 #define PAGE_GRAY 64u
 #define PAGE_CHECKLIST 128u
@@ -81,8 +81,8 @@ LV_FONT_DECLARE(passport_text_20);
 #define WIDE_X 4
 #define WIDE_Y 8
 #define WIDE_BYTES (WIDE_W * WIDE_H / 8)
-#define STUDY_LIST_STEP 46
-#define STUDY_PAGE_Y ((BSP_LCD_H - PAGE_H) / 2)
+#define THOUGHT_LIST_STEP 46
+#define THOUGHT_PAGE_Y ((BSP_LCD_H - PAGE_H) / 2)
 
 _Static_assert(PAGE_W == 216 && PAGE_H == 232, "PC page dimensions must match the board");
 _Static_assert(WIDE_W == 232 && WIDE_H == 304, "Android wide page dimensions must match the board");
@@ -104,7 +104,7 @@ static atomic_bool subscribed, authenticated;
 static uint16_t tx_handle;
 static uint8_t addr_type;
 static lv_obj_t *screen, *heading, *status_label, *message, *picture, *footer, *battery, *clock_label;
-static lv_obj_t *offline_viewport, *offline_content;
+static lv_obj_t *offline_viewport, *offline_content, *offline_title;
 static lv_obj_t *offline_rows[THOUGHT_CHECKLIST_LIMIT];
 static uint8_t offline_row_count;
 static lv_obj_t *phone_indicator;
@@ -117,6 +117,10 @@ typedef struct {
     bool valid, checklist_header;
 } page_meta_t;
 static uint8_t page_data[PAGE_SLOTS][PAGE_GRAY_BYTES];
+#define NATIVE_TEXT_MAX 2110
+static char native_text_data[NATIVE_TEXT_MAX + 1];
+static uint16_t incoming_text_size;
+static bool incoming_native;
 static page_meta_t cache[PAGE_SLOTS];
 static page_meta_t incoming;
 static voice_page_decoder_t decoder;
@@ -129,7 +133,7 @@ static uint16_t audio_chunks;
 static uint8_t page_index, total, selected;
 static uint8_t keys_down, keys_held, wake_keys;
 static bool local_pick;
-static bool study_phone, study_landscape;
+static bool research_phone, research_landscape;
 static bool thought_phone, thought_menu, confirm_delete;
 static uint8_t checklist_items, checklist_selected, checklist_action;
 static uint8_t checklist_done_items, checklist_step, checklist_continued_items;
@@ -138,7 +142,7 @@ static bool checklist_mode, checklist_menu, checklist_header;
 static int8_t checklist_marker = -1;
 static uint8_t thought_choice;
 static TickType_t ok_pressed_at;
-static uint8_t study_view, study_rows;
+static uint8_t research_view, research_rows;
 static uint8_t encoding;
 static bool follow_view, recording, waiting, receiving, audio_ready;
 static bool cloud_route;
@@ -163,6 +167,9 @@ static RTC_DATA_ATTR struct {
     int16_t clock_offset;
     uint8_t page_index;
     bool shutting_down;
+    uint32_t sleep_entries, gpio_wakes, other_wakes;
+    uint8_t last_wakeup, last_reset;
+    int16_t last_key_mv;
 } standby_state;
 #define CLOCK_VALID_SINCE 1704067200
 static int sync_slot = -1;
@@ -258,10 +265,10 @@ static void paint_page(lv_event_t *event)
         lv_display_get_color_format(display) != LV_COLOR_FORMAT_RGB565 ||
         buffer->header.stride < lv_area_get_width(flush) * sizeof(uint16_t)) return;
 
-    const int origin_x = study_landscape ? WIDE_X : PAGE_X;
-    const int origin_y = study_landscape ? WIDE_Y : study_view ? STUDY_PAGE_Y : PAGE_Y;
-    const int width = study_landscape ? WIDE_W : PAGE_W;
-    const int height = study_landscape ? WIDE_H : PAGE_H;
+    const int origin_x = research_landscape ? WIDE_X : PAGE_X;
+    const int origin_y = research_landscape ? WIDE_Y : research_view ? THOUGHT_PAGE_Y : PAGE_Y;
+    const int width = research_landscape ? WIDE_W : PAGE_W;
+    const int height = research_landscape ? WIDE_H : PAGE_H;
     const lv_area_t region = {
         .x1 = LV_MAX(origin_x, flush->x1), .y1 = LV_MAX(origin_y, flush->y1),
         .x2 = LV_MIN(origin_x + width - 1, flush->x2), .y2 = LV_MIN(origin_y + height - 1, flush->y2),
@@ -271,7 +278,7 @@ static void paint_page(lv_event_t *event)
         uint16_t *target = (uint16_t *)(buffer->data + (y - flush->y1) * buffer->header.stride);
         const uint8_t *source = page_data[active_image] + (y - origin_y) * (width / (page_gray ? 4 : 8));
         int left = region.x1, right = region.x2;
-        if (study_landscape && (y < BSP_LVGL_SCREEN_RADIUS || y >= BSP_LCD_H - BSP_LVGL_SCREEN_RADIUS)) {
+        if (research_landscape && (y < BSP_LVGL_SCREEN_RADIUS || y >= BSP_LCD_H - BSP_LVGL_SCREEN_RADIUS)) {
             left = LV_MAX(left, BSP_LVGL_SCREEN_RADIUS);
             right = LV_MIN(right, BSP_LCD_W - BSP_LVGL_SCREEN_RADIUS - 1);
         }
@@ -279,9 +286,9 @@ static void paint_page(lv_event_t *event)
             if (page_gray) voice_blit_gray_row(target + left - flush->x1, source, left - origin_x, right - left + 1);
             else voice_blit_mono_row(target + left - flush->x1, source, left - origin_x, right - left + 1);
         }
-        const int marker_step = study_view == PAGE_STUDY_LIBRARY ? STUDY_LIST_STEP : FOLLOW_STEP;
+        const int marker_step = research_view == PAGE_THOUGHT_LIBRARY ? THOUGHT_LIST_STEP : FOLLOW_STEP;
         const int marker_y = y - origin_y - FOLLOW_TOP - selected * marker_step;
-        if (((follow_view && local_pick) || (study_view == PAGE_STUDY_LIBRARY && study_rows)) &&
+        if (((follow_view && local_pick) || (research_view == PAGE_THOUGHT_LIBRARY && research_rows)) &&
             marker_y >= 5 && marker_y <= 15) {
             const int distance = marker_y > 10 ? marker_y - 10 : 10 - marker_y;
             for (int x = LV_MAX(PAGE_X + 4, region.x1);
@@ -298,7 +305,7 @@ static void paint_page(lv_event_t *event)
 
 static void update_battery_icon(void)
 {
-    if (thought_storage && !study_landscape && (battery_percent >= 0 || battery_powered))
+    if (thought_storage && !research_landscape && (battery_percent >= 0 || battery_powered))
         lv_obj_remove_flag(battery_icon, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(battery_icon, LV_OBJ_FLAG_HIDDEN);
 }
@@ -312,26 +319,29 @@ static void draw(void)
     else if (ringing) snprintf(info, sizeof(info), "Reminder - press any key");
     else snprintf(info, sizeof(info), "%s", status);
     lv_label_set_text(status_label, info);
-    const bool study_ui = study_phone || !linked();
-    lv_obj_set_y(status_label, thought_storage ? 25 : study_ui ? 14 : 40);
+    const bool research_ui = research_phone || !linked();
+    lv_obj_set_y(status_label, thought_storage ? 25 : research_ui ? 14 : 40);
     checklist_marker = checklist_mode && !checklist_menu ? checklist_selected : -1;
-    page_visible = total != 0 && !thought_menu && !checklist_menu && (!study_landscape || (!recording && !waiting));
+    page_visible = total != 0 && !thought_menu && !checklist_menu && (!research_landscape || (!recording && !waiting));
+    if (page_visible && native_text_page && checklist_header)
+        lv_obj_remove_flag(offline_title, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(offline_title, LV_OBJ_FLAG_HIDDEN);
     if (page_visible && native_text_page) {
         lv_obj_add_flag(picture, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(message, LV_OBJ_FLAG_HIDDEN);
     } else if (page_visible) {
         lv_obj_add_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(picture, study_landscape ? WIDE_X : PAGE_X,
-                       study_landscape ? WIDE_Y : study_view ? STUDY_PAGE_Y : PAGE_Y);
-        lv_obj_set_size(picture, study_landscape ? WIDE_W : PAGE_W, study_landscape ? WIDE_H : PAGE_H);
+        lv_obj_set_pos(picture, research_landscape ? WIDE_X : PAGE_X,
+                       research_landscape ? WIDE_Y : research_view ? THOUGHT_PAGE_Y : PAGE_Y);
+        lv_obj_set_size(picture, research_landscape ? WIDE_W : PAGE_W, research_landscape ? WIDE_H : PAGE_H);
         lv_obj_remove_flag(picture, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(message, LV_OBJ_FLAG_HIDDEN);
         lv_obj_invalidate(picture);
     } else {
         lv_obj_add_flag(picture, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
-        if (!study_ui) lv_obj_remove_flag(message, LV_OBJ_FLAG_HIDDEN);
+        if (!research_ui) lv_obj_remove_flag(message, LV_OBJ_FLAG_HIDDEN);
     }
     if (native_text_page) {
         for (unsigned i = 0; i < offline_row_count; i++) {
@@ -353,7 +363,7 @@ static void draw(void)
                 desired, 0, lv_obj_get_height(offline_content), viewport));
         }
     }
-    if (study_ui) {
+    if (research_ui) {
         lv_obj_add_flag(heading, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(battery, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(footer, LV_OBJ_FLAG_HIDDEN);
@@ -367,7 +377,7 @@ static void draw(void)
         lv_obj_remove_flag(footer, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(status_label, LV_OBJ_FLAG_HIDDEN);
     }
-    if (thought_storage && !study_landscape) {
+    if (thought_storage && !research_landscape) {
         lv_obj_remove_flag(clock_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_bg_color(phone_indicator, lv_color_hex(linked() ? 0x16a34a : 0xdc2626), 0);
         lv_obj_remove_flag(phone_indicator, LV_OBJ_FLAG_HIDDEN);
@@ -376,7 +386,7 @@ static void draw(void)
         lv_obj_add_flag(phone_indicator, LV_OBJ_FLAG_HIDDEN);
     }
     update_battery_icon();
-    lv_obj_set_style_bg_color(screen, study_ui ? lv_color_white() : lv_color_hex(0xfaf8f2), 0);
+    lv_obj_set_style_bg_color(screen, research_ui ? lv_color_white() : lv_color_hex(0xfaf8f2), 0);
     if (checklist_menu || thought_menu) {
         const unsigned choice = checklist_menu ? checklist_action : thought_choice;
         const char *hint = !linked() ? "\n需要连接手机" : (waiting || sync_slot >= 0) ? "\n正在同步" : "";
@@ -388,7 +398,7 @@ static void draw(void)
         } else {
             const char *primary = checklist_menu ?
                 ((checklist_done_items & (1u << checklist_selected)) ? "撤销完成" : "完成") :
-                (study_rows == 2 ? "取消置顶" : "置顶");
+                (research_rows == 2 ? "取消置顶" : "置顶");
             lv_label_set_text_fmt(message, "%s 返回\n%s %s\n%s 删除\n%s 增加字体\n%s 减小字体%s",
                                   choice == 0 ? ">" : " ", choice == 1 ? ">" : " ", primary,
                                   choice == 2 ? ">" : " ", choice == 3 ? ">" : " ", choice == 4 ? ">" : " ", hint);
@@ -491,6 +501,12 @@ static bool create_screen(lv_display_t *display)
     lv_obj_set_size(picture, PAGE_W, PAGE_H);
     lv_obj_set_pos(picture, PAGE_X, PAGE_Y);
     lv_obj_add_flag(picture, LV_OBJ_FLAG_HIDDEN);
+    offline_title = lv_obj_create(screen);
+    lv_obj_remove_style_all(offline_title);
+    lv_obj_remove_flag(offline_title, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(offline_title, PAGE_X + 8, native_text_title_y(PAGE_Y));
+    lv_obj_set_size(offline_title, PAGE_W - 16, NATIVE_TEXT_TITLE_HEIGHT);
+    lv_obj_add_flag(offline_title, LV_OBJ_FLAG_HIDDEN);
     offline_viewport = lv_obj_create(screen);
     lv_obj_remove_style_all(offline_viewport);
     lv_obj_remove_flag(offline_viewport, LV_OBJ_FLAG_SCROLLABLE);
@@ -503,7 +519,7 @@ static bool create_screen(lv_display_t *display)
     lv_obj_set_width(offline_content, PAGE_W - 16);
     lv_obj_set_height(offline_content, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(offline_content, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(offline_content, native_text_line_space(passport_text_20.line_height), 0);
+    lv_obj_set_style_pad_row(offline_content, native_text_line_space(passport_text_19.line_height), 0);
     lv_obj_add_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
     footer = label_at(16, 295, 208, lv_color_hex(0x315f53));
     const uint32_t event_count = lv_display_get_event_count(display);
@@ -1088,11 +1104,11 @@ static bool show_page(unsigned slot)
     active_image = slot;
     page_gray = (page.flags & PAGE_GRAY) != 0;
     total = page.total;
-    uint8_t previous_view = study_view;
+    uint8_t previous_view = research_view;
     uint8_t previous_index = page_index;
-    study_view = page.flags & (PAGE_STUDY_LIBRARY | PAGE_STUDY_DECK);
-    study_landscape = (page.flags & PAGE_WIDE) != 0;
-    study_rows = page.rows;
+    research_view = page.flags & (PAGE_THOUGHT_LIBRARY | PAGE_THOUGHT_DECK);
+    research_landscape = (page.flags & PAGE_WIDE) != 0;
+    research_rows = page.rows;
     if (previous_index != page.index || checklist_token != page.checklist_token) checklist_mode = checklist_menu = false;
     checklist_items = page.items;
     checklist_done_items = page.done_items;
@@ -1102,16 +1118,17 @@ static bool show_page(unsigned slot)
     checklist_token = page.checklist_token;
     follow_view = (page.flags & PAGE_FOLLOW) != 0;
     local_pick = (page.flags & PAGE_LOCAL_PICK) != 0;
-    if (study_view) {
+    if (research_view) {
         page_index = page.index;
-        selected = study_view == PAGE_STUDY_LIBRARY && previous_view == study_view &&
-                   previous_index > page_index && study_rows ? study_rows - 1 : 0;
+        selected = research_view == PAGE_THOUGHT_LIBRARY && previous_view == research_view &&
+                   previous_index > page_index && research_rows ? research_rows - 1 : 0;
     } else if (follow_view) selected = page.index;
     else {
         page_index = page.index;
         if (page_index + 1 == total) selected = 0;
     }
-    show_status(study_view == PAGE_STUDY_LIBRARY ? "Your topics" : study_view == PAGE_STUDY_DECK ? "Study cards" :
+    show_status(research_view == PAGE_THOUGHT_LIBRARY ? "Your topics" :
+                research_view == PAGE_THOUGHT_DECK ? "Thoughts" :
                 follow_view ? "Suggested questions" :
                 page_index + 1 == total ? "OK ask / DOWN suggestions" : "Answer");
     bsp_lvgl_unlock();
@@ -1141,27 +1158,90 @@ static lv_obj_t *native_text_label(lv_obj_t *parent, int width, const char *text
     lv_obj_set_width(label, width);
     lv_obj_set_height(label, LV_SIZE_CONTENT);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(label, &passport_text_20, 0);
-    lv_obj_set_style_text_line_space(label, native_text_line_space(passport_text_20.line_height), 0);
+    lv_obj_set_style_text_font(label, &passport_text_19, 0);
+    lv_obj_set_style_text_line_space(label, native_text_line_space(passport_text_19.line_height), 0);
     lv_obj_set_style_text_color(label, color, 0);
     lv_label_set_text(label, text);
     return label;
 }
 
-// The phone supplies only UTF-8 lines. Checklist prefixes become separate marker
-// and body labels here, so wrapped lines remain indented without a phone raster.
-static void render_backup_text(char *text, uint8_t *done_items, uint8_t *continued_items)
+static lv_obj_t *native_rule(lv_obj_t *parent, int y, lv_color_t color)
 {
+    lv_obj_t *rule = lv_obj_create(parent);
+    lv_obj_remove_style_all(rule);
+    lv_obj_remove_flag(rule, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(rule, 0, y);
+    lv_obj_set_size(rule, PAGE_W - 16, 1);
+    lv_obj_set_style_bg_color(rule, color, 0);
+    lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
+    return rule;
+}
+
+static lv_obj_t *native_check_marker(lv_obj_t *row, bool continued, bool done, lv_color_t color)
+{
+    lv_obj_t *marker = lv_obj_create(row);
+    lv_obj_remove_style_all(marker);
+    lv_obj_remove_flag(marker, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(marker, 24, passport_text_19.line_height);
+    if (continued) return marker;
+    lv_obj_t *box = lv_obj_create(marker);
+    lv_obj_remove_style_all(box);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(box, 4, 6);
+    lv_obj_set_size(box, 13, 13);
+    lv_obj_set_style_border_color(box, color, 0);
+    lv_obj_set_style_border_width(box, 1, 0);
+    if (done) {
+        static const lv_point_precise_t check[] = {{2, 6}, {5, 9}, {11, 2}};
+        lv_obj_t *tick = lv_line_create(marker);
+        lv_obj_remove_style_all(tick);
+        lv_obj_set_pos(tick, 4, 6);
+        lv_obj_set_size(tick, 13, 13);
+        lv_line_set_points(tick, check, sizeof(check) / sizeof(check[0]));
+        lv_obj_set_style_line_color(tick, color, 0);
+        lv_obj_set_style_line_width(tick, 1, 0);
+    }
+    return marker;
+}
+
+// The phone supplies only UTF-8 lines and item state. Passport owns typeface,
+// pagination, wrapping, markers, rules, strike-through, selection and scrolling.
+static void render_native_text(char *text, bool checklist_title,
+                               uint8_t *done_items, uint8_t *continued_items)
+{
+    lv_obj_clean(offline_title);
     lv_obj_clean(offline_content);
     offline_row_count = 0;
     *done_items = *continued_items = 0;
     lv_obj_set_y(offline_content, 0);
+    lv_obj_set_pos(offline_viewport, PAGE_X + 8, native_text_viewport_y(PAGE_Y, checklist_title));
+    lv_obj_set_size(offline_viewport, PAGE_W - 16,
+                    native_text_viewport_height(PAGE_H, checklist_title));
+    lv_obj_set_style_pad_row(offline_content,
+        checklist_title ? 0 : native_text_line_space(passport_text_19.line_height), 0);
+    if (!*text) {
+        native_text_label(offline_content, PAGE_W - 16, "还没有闪念", lv_color_black());
+        native_text_label(offline_content, PAGE_W - 16, "按住 OK 一秒开始录音，松开即可保存。", lv_color_black());
+        lv_obj_update_layout(offline_viewport);
+        return;
+    }
+    unsigned line_index = 0;
     char *line = text;
     while (line) {
         char *next = strchr(line, '\n');
         if (next) *next = 0;
         const native_text_line_kind_t kind = native_text_line_kind(line);
-        if (kind == NATIVE_TEXT_PLAIN) {
+        if (kind == NATIVE_TEXT_PLAIN && checklist_title && line_index == 0) {
+            lv_obj_t *title = native_text_label(offline_title, PAGE_W - 17, line, lv_color_black());
+            lv_obj_set_pos(title, 0, 0);
+            lv_obj_set_style_text_line_space(title, 0, 0);
+            lv_label_set_long_mode(title, LV_LABEL_LONG_CLIP);
+            lv_obj_t *weight = native_text_label(offline_title, PAGE_W - 17, line, lv_color_black());
+            lv_obj_set_pos(weight, 1, 0);
+            lv_obj_set_style_text_line_space(weight, 0, 0);
+            lv_label_set_long_mode(weight, LV_LABEL_LONG_CLIP);
+            native_rule(offline_title, NATIVE_TEXT_TITLE_HEIGHT - 1, lv_color_hex(0xc9c9c9));
+        } else if (kind == NATIVE_TEXT_PLAIN) {
             native_text_label(offline_content, PAGE_W - 16, line, lv_color_black());
         } else {
             bool done = kind == NATIVE_TEXT_DONE;
@@ -1175,19 +1255,46 @@ static void render_backup_text(char *text, uint8_t *done_items, uint8_t *continu
             lv_obj_set_height(row, LV_SIZE_CONTENT);
             lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
             lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-            const char *marker_text = kind == NATIVE_TEXT_CONTINUED ? " " : done ? "■" : "□";
-            lv_obj_t *marker = native_text_label(row, 20, marker_text, color);
-            lv_label_set_long_mode(marker, LV_LABEL_LONG_CLIP);
-            native_text_label(row, PAGE_W - 36, native_text_item_body(line, kind), color);
+            lv_obj_set_style_pad_bottom(row, native_text_line_space(passport_text_19.line_height), 0);
+            lv_obj_set_style_border_color(row, lv_color_hex(0xdedede), 0);
+            lv_obj_set_style_border_width(row, 1, 0);
+            lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
+            native_check_marker(row, kind == NATIVE_TEXT_CONTINUED, done, color);
+            lv_obj_t *body = native_text_label(row, PAGE_W - 40, native_text_item_body(line, kind), color);
+            lv_obj_set_style_text_decor(body, done ? LV_TEXT_DECOR_STRIKETHROUGH : LV_TEXT_DECOR_NONE, 0);
             if (offline_row_count < THOUGHT_CHECKLIST_LIMIT) {
                 if (done) *done_items |= 1u << offline_row_count;
                 if (kind == NATIVE_TEXT_CONTINUED) *continued_items |= 1u << offline_row_count;
                 offline_rows[offline_row_count++] = row;
             }
         }
+        line_index++;
         line = next ? next + 1 : NULL;
     }
+    if (offline_row_count) lv_obj_set_style_border_width(offline_rows[offline_row_count - 1], 0, 0);
     lv_obj_update_layout(offline_viewport);
+}
+
+static bool present_native_text(page_meta_t page, unsigned slot, char *text, size_t text_size)
+{
+    unsigned lines = 1;
+    for (size_t i = 0; i < text_size; i++) {
+        if (text[i] == 0 || (text[i] == '\n' && ++lines > THOUGHT_CHECKLIST_LIMIT + 1)) return false;
+    }
+    if (!bsp_lvgl_lock(300)) return false;
+    uint8_t done_items, continued_items;
+    render_native_text(text, page.checklist_header, &done_items, &continued_items);
+    bsp_lvgl_unlock();
+    page.done_items = done_items;
+    page.continued_items = continued_items;
+    page.valid = true;
+    cache[slot] = page;
+    if (!show_page(slot)) return false;
+    // The widgets are the page. Do not let the raster cache reuse metadata without text.
+    cache[slot].valid = false;
+    native_text_page = true;
+    draw();
+    return true;
 }
 
 static bool show_backup_text(unsigned index, size_t size, const uint8_t header[THOUGHT_BACKUP_ITEM_HEADER])
@@ -1201,31 +1308,14 @@ static bool show_backup_text(unsigned index, size_t size, const uint8_t header[T
         return false;
     }
     text[text_size] = 0;
-    unsigned lines = 1;
-    for (size_t i = 0; i < text_size; i++) {
-        if (text[i] == 0 || (text[i] == '\n' && ++lines > THOUGHT_CHECKLIST_LIMIT + 1)) {
-            free(text);
-            return false;
-        }
-    }
-    if (!bsp_lvgl_lock(300)) {
-        free(text);
-        return false;
-    }
-    uint8_t done_items, continued_items;
-    render_backup_text(text, &done_items, &continued_items);
-    bsp_lvgl_unlock();
-    free(text);
     const unsigned slot = (active_image + 1) % PAGE_SLOTS;
-    cache[slot] = (page_meta_t){.index = index, .total = thought_backup_count(),
-                                .flags = PAGE_STUDY_DECK, .rows = header[0] & 3,
-                                .items = (header[0] & 0x7f) >> 2, .done_items = done_items,
-                                .continued_items = continued_items, .valid = true,
-                                .checklist_header = (header[0] & 0x80) != 0};
-    if (!show_page(slot)) return false;
-    native_text_page = true;
-    draw();
-    return true;
+    const page_meta_t page = {.index = index, .total = thought_backup_count(),
+                              .flags = PAGE_THOUGHT_DECK, .rows = header[0] & 3,
+                              .items = (header[0] & 0x7f) >> 2,
+                              .checklist_header = (header[0] & 0x80) != 0};
+    const bool shown = present_native_text(page, slot, text, text_size);
+    free(text);
+    return shown;
 }
 
 static bool scroll_native_text(bool forward)
@@ -1235,7 +1325,7 @@ static bool scroll_native_text(bool forward)
     const int viewport = lv_obj_get_height(offline_viewport);
     const int content = lv_obj_get_height(offline_content);
     const int current = lv_obj_get_y(offline_content);
-    const int line = passport_text_20.line_height + native_text_line_space(passport_text_20.line_height);
+    const int line = passport_text_19.line_height + native_text_line_space(passport_text_19.line_height);
     const int step = viewport > line ? viewport - line : line;
     const int next = native_text_scroll_offset(current, forward ? -step : step, content, viewport);
     if (next != current) lv_obj_set_y(offline_content, next);
@@ -1279,7 +1369,7 @@ static bool show_backup_page(unsigned index)
         if (state.written != expected || state.pending) return false;
     }
     cache[slot] = (page_meta_t){.index = index, .total = thought_backup_count(),
-                                .flags = PAGE_STUDY_DECK | (format == 1 ? 0 : PAGE_GRAY),
+                                .flags = PAGE_THOUGHT_DECK | (format == 1 ? 0 : PAGE_GRAY),
                                 .rows = rows, .items = items, .valid = true,
                                 .checklist_step = (header[1] >> 3) ? row_step : CHECKLIST_DEFAULT_ROW_STEP,
                                 .checklist_header = (header[0] & 0x80) != 0};
@@ -1394,6 +1484,7 @@ static void enter_standby(void)
     standby_state.alarm_checked = alarm_checked;
     standby_state.clock_offset = clock_offset;
     standby_state.page_index = page_index;
+    standby_state.sleep_entries++;
     standby_state.shutting_down = true;
     atomic_store(&ble_stopping, true);
     if (nimble_port_stop() == 0) nimble_port_deinit();
@@ -1436,7 +1527,7 @@ static void navigate(uint8_t target, bool forward)
         return;
     }
     if (!show_page(slot) || target == FOLLOW_HINT) return;
-    const int neighbor = forward ? (target + 1 < total ? target + 1 : study_view ? -1 : FOLLOW_HINT) : target - 1;
+    const int neighbor = forward ? (target + 1 < total ? target + 1 : research_view ? -1 : FOLLOW_HINT) : target - 1;
     if (neighbor >= 0 && cached_page(neighbor) < 0) {
         next_request();
         const uint8_t hint = neighbor;
@@ -1446,12 +1537,12 @@ static void navigate(uint8_t target, bool forward)
 
 static void select_follow(uint8_t choice)
 {
-    if (!local_pick && study_view != PAGE_STUDY_LIBRARY) { command('F', choice); return; }
+    if (!local_pick && research_view != PAGE_THOUGHT_LIBRARY) { command('F', choice); return; }
     if (!bsp_lvgl_lock(300)) return;
     uint8_t old = selected;
     selected = choice;
     const int top = PAGE_Y + FOLLOW_TOP;
-    const int step = study_view == PAGE_STUDY_LIBRARY ? STUDY_LIST_STEP : FOLLOW_STEP;
+    const int step = research_view == PAGE_THOUGHT_LIBRARY ? THOUGHT_LIST_STEP : FOLLOW_STEP;
     const lv_area_t old_marker = {PAGE_X + 4, top + old * step + 5,
                                   PAGE_X + 11, top + old * step + 15};
     const lv_area_t new_marker = {PAGE_X + 4, top + choice * step + 5,
@@ -1498,7 +1589,7 @@ static void handle_key(key_event_t key)
         if (thought_phone || (thought_storage && !linked())) return;
         keys_held |= mask;
         if (key.key == BSP_BTN_OK && !recording) start_record();
-        else if (key.key != BSP_BTN_OK && !recording && linked() && !study_phone)
+        else if (key.key != BSP_BTN_OK && !recording && linked() && !research_phone)
             command(key.key == BSP_BTN_UP ? 'D' : 'N', 0);
         return;
     }
@@ -1555,7 +1646,7 @@ static void handle_key(key_event_t key)
         draw();
         return;
     }
-    if (button == BSP_BTN_OK && total && study_view == PAGE_STUDY_DECK && study_rows &&
+    if (button == BSP_BTN_OK && total && research_view == PAGE_THOUGHT_DECK && research_rows &&
         (thought_phone || (thought_storage && !linked()))) {
         thought_menu = true;
         confirm_delete = false;
@@ -1564,23 +1655,23 @@ static void handle_key(key_event_t key)
         return;
     }
     if (waiting || sync_slot >= 0) return;
+    if ((button == BSP_BTN_UP || button == BSP_BTN_DOWN) && scroll_native_text(button == BSP_BTN_DOWN)) return;
     if (!linked()) {
         unsigned count = thought_backup_count();
-        if ((button == BSP_BTN_UP || button == BSP_BTN_DOWN) && scroll_native_text(button == BSP_BTN_DOWN)) return;
         if (count && button == BSP_BTN_UP && page_index) show_backup_page(page_index - 1);
         else if (count && button == BSP_BTN_DOWN && page_index + 1u < count) show_backup_page(page_index + 1);
         return;
     }
     if (!total) return;
-    if (study_view == PAGE_STUDY_LIBRARY) {
-        if (button == BSP_BTN_OK && study_rows) command('K', page_index * 4 + selected);
+    if (research_view == PAGE_THOUGHT_LIBRARY) {
+        if (button == BSP_BTN_OK && research_rows) command('K', page_index * 4 + selected);
         else if (button == BSP_BTN_UP && selected) select_follow(selected - 1);
         else if (button == BSP_BTN_UP && page_index) navigate(page_index - 1, false);
-        else if (button == BSP_BTN_DOWN && selected + 1 < study_rows) select_follow(selected + 1);
+        else if (button == BSP_BTN_DOWN && selected + 1 < research_rows) select_follow(selected + 1);
         else if (button == BSP_BTN_DOWN && page_index + 1 < total) navigate(page_index + 1, true);
         return;
     }
-    if (study_view == PAGE_STUDY_DECK) {
+    if (research_view == PAGE_THOUGHT_DECK) {
         if (button == BSP_BTN_OK && !thought_phone) command('G', 0);
         else if (button == BSP_BTN_UP && page_index) navigate(page_index - 1, false);
         else if (button == BSP_BTN_DOWN && page_index + 1 < total) navigate(page_index + 1, true);
@@ -1663,7 +1754,7 @@ static void handle_rx(const packet_t *pkt)
             ble_send(busy, sizeof(busy));
             return;
         }
-        study_phone = true;
+        research_phone = true;
         thought_phone = pkt->len == 4;
         return;
     }
@@ -1671,7 +1762,7 @@ static void handle_rx(const packet_t *pkt)
         bool removed = thought_peer(true);
         const uint8_t reply[] = {'b', p[1], p[2], removed};
         ble_send(reply, sizeof(reply));
-        if (removed) { study_phone = thought_phone = false; waiting = false; sync_slot = -1; }
+        if (removed) { research_phone = thought_phone = false; waiting = false; sync_slot = -1; }
         return;
     }
     if (pkt->ble && thought_phone && backup_available && (p[0] == 'j' || p[0] == 'k' || p[0] == 'l')) {
@@ -1692,7 +1783,7 @@ static void handle_rx(const packet_t *pkt)
         }
         return;
     }
-    if (pkt->ble && study_phone && p[0] == 'Y' && pkt->len == 4 && !recording && sync_slot < 0) {
+    if (pkt->ble && research_phone && p[0] == 'Y' && pkt->len == 4 && !recording && sync_slot < 0) {
         thought_menu = false;
         checklist_mode = checklist_menu = false;
         command(p[3] == 255 ? 'G' : 'K', p[3] == 255 ? 0 : p[3]);
@@ -1732,22 +1823,44 @@ static void handle_rx(const packet_t *pkt)
         else send_packet('X', NULL, 0);
         return;
     }
-    const size_t expected = incoming.flags & PAGE_GRAY ? PAGE_GRAY_BYTES :
+    const size_t expected = incoming_native ? incoming_text_size :
+                            incoming.flags & PAGE_GRAY ? PAGE_GRAY_BYTES :
                             incoming.flags & PAGE_WIDE ? WIDE_BYTES : PAGE_BYTES;
     switch (pkt->data[0]) {
+    case 'N': {
+        const uint16_t text_size = p[10] | (p[11] << 8);
+        if (!thought_phone || len != 12 || !p[1] || p[0] >= p[1] || text_size > NATIVE_TEXT_MAX ||
+            !(p[2] & PAGE_THOUGHT_DECK) ||
+            (p[2] & (PAGE_THOUGHT_LIBRARY | PAGE_FOLLOW | PAGE_LOCAL_PICK | PAGE_WIDE | PAGE_GRAY | PAGE_PREFETCH)) ||
+            p[3] > 2 || p[4] > THOUGHT_CHECKLIST_LIMIT ||
+            ((p[2] & PAGE_CHECKLIST) != 0) != (p[4] > 0) || !waiting) return;
+        incoming_native = true;
+        incoming_text_size = text_size;
+        incoming = (page_meta_t){.index = p[0], .total = p[1], .flags = p[2], .rows = p[3],
+                                 .items = p[4], .checklist_token = p[5] | (p[6] << 8),
+                                 .done_items = p[7], .continued_items = p[9],
+                                 .checklist_header = p[4] > 0, .valid = true};
+        incoming_slot = staging_slot(p[0], p[2]);
+        cache[incoming_slot].valid = false;
+        decoder = (voice_page_decoder_t){0};
+        encoding = 'N';
+        receiving = true;
+        break;
+    }
     case 'B':
         if ((len != 3 && len != 4 && len != 7 && len != 8 && len != 9 && len != 10) || !p[1] ||
             ((len >= 7) != ((p[2] & PAGE_CHECKLIST) != 0)) ||
-            (len >= 7 && (!thought_phone || !(p[2] & PAGE_STUDY_DECK) || p[3] < 1 || p[3] > 2 ||
+            (len >= 7 && (!thought_phone || !(p[2] & PAGE_THOUGHT_DECK) || p[3] < 1 || p[3] > 2 ||
                           p[4] < 1 || p[4] > THOUGHT_CHECKLIST_LIMIT)) ||
             (len >= 9 && (p[8] < 20 || p[8] > 51)) ||
-            ((p[2] & PAGE_GRAY) && (!thought_phone || !(p[2] & PAGE_STUDY_DECK) || (p[2] & PAGE_WIDE))) ||
-            ((p[2] & PAGE_WIDE) && !(p[2] & PAGE_STUDY_DECK)) ||
+            ((p[2] & PAGE_GRAY) && (!thought_phone || !(p[2] & PAGE_THOUGHT_DECK) || (p[2] & PAGE_WIDE))) ||
+            ((p[2] & PAGE_WIDE) && !(p[2] & PAGE_THOUGHT_DECK)) ||
             p[0] >= ((p[2] & PAGE_FOLLOW) ? 3 : p[1]) || (len == 4 && p[3] > 4)) return;
         if ((p[2] & PAGE_PREFETCH) ? (waiting || !total || p[1] != total) : !waiting) return;
         // An unsolicited neighbor must not overwrite the page currently visible.
         if ((p[2] & PAGE_PREFETCH) && cached_page((p[2] & PAGE_FOLLOW) ? FOLLOW_HINT : p[0]) >= 0) return;
-        if (!(p[2] & PAGE_PREFETCH) && study_view != (p[2] & (PAGE_STUDY_LIBRARY | PAGE_STUDY_DECK))) clear_cache();
+        if (!(p[2] & PAGE_PREFETCH) && research_view != (p[2] & (PAGE_THOUGHT_LIBRARY | PAGE_THOUGHT_DECK))) clear_cache();
+        incoming_native = false;
         incoming = (page_meta_t){.index = p[0], .total = p[1], .flags = p[2],
                                  .rows = len >= 4 ? p[3] : 0, .items = len >= 7 ? p[4] : 0,
                                  .checklist_token = len >= 7 ? p[5] | (p[6] << 8) : 0, .valid = true,
@@ -1761,19 +1874,31 @@ static void handle_rx(const packet_t *pkt)
         receiving = true;
         break;
     case 'C':
-        if (!receiving || encoding == 'R' || len > expected - decoder.written) { receiving = false; return; }
-        encoding = 'C';
-        memcpy(page_data[incoming_slot] + decoder.written, p, len);
+        if (!receiving || encoding == 'R' || decoder.written > expected ||
+            len > expected - decoder.written) { receiving = false; return; }
+        if (incoming_native) {
+            if (encoding != 'N') { receiving = false; return; }
+            memcpy(native_text_data + decoder.written, p, len);
+        } else {
+            encoding = 'C';
+            memcpy(page_data[incoming_slot] + decoder.written, p, len);
+        }
         decoder.written += len;
         break;
     case 'R':
-        if (!receiving || encoding == 'C') { receiving = false; return; }
+        if (!receiving || incoming_native || encoding == 'C') { receiving = false; return; }
         encoding = 'R';
         receiving = voice_page_decode(&decoder, page_data[incoming_slot], expected, p, len);
         break;
     case 'Z':
         if (!receiving || decoder.written != expected || decoder.pending || len != 0) return;
         receiving = false;
+        if (incoming_native) {
+            native_text_data[decoder.written] = 0;
+            waiting = false;
+            waiting = !present_native_text(incoming, incoming_slot, native_text_data, decoder.written);
+            break;
+        }
         cache[incoming_slot] = incoming;
         if (!(incoming.flags & PAGE_PREFETCH)) {
             waiting = false;
@@ -1784,23 +1909,23 @@ static void handle_rx(const packet_t *pkt)
         if (!waiting) return;
         clear_cache();
         total = selected = 0;
-        study_view = 0;
+        research_view = 0;
         checklist_items = 0;
         checklist_mode = checklist_menu = false;
-        study_landscape = false;
+        research_landscape = false;
         follow_view = receiving = waiting = false;
         show_status("Ready");
         break;
     case 'T':
         if (waiting) {
             deadline = xTaskGetTickCount() + pdMS_TO_TICKS(REPLY_TIMEOUT_MS);
-            show_status(thought_phone ? "Organizing thought..." : study_phone ? "Researching sources..." : "Waiting for answer...");
+            show_status(thought_phone ? "Organizing thought..." : research_phone ? "Researching sources..." : "Waiting for answer...");
         }
         break;
     case '!':
         if (!waiting) return;
         waiting = receiving = false;
-        show_status(len && p[0] == 1 ? "No speech detected" : study_phone ? "See Android app" : "PC error; see companion");
+        show_status(len && p[0] == 1 ? "No speech detected" : research_phone ? "See Android app" : "PC error; see companion");
         break;
     }
 }
@@ -1817,14 +1942,26 @@ void app_main(void)
 {
     app_task = xTaskGetCurrentTaskHandle();
     const esp_sleep_wakeup_cause_t wakeup = esp_sleep_get_wakeup_cause();
-    const bool standby_wake = wakeup == ESP_SLEEP_WAKEUP_GPIO;
-    const bool standby_restart = esp_reset_reason() == ESP_RST_SW && standby_state.shutting_down;
-    const bool silent_boot = standby_restart;
+    const esp_reset_reason_t reset = esp_reset_reason();
+    const bool slept = standby_state.sleep_entries != 0;
+    const bool standby_wake = slept && wakeup == ESP_SLEEP_WAKEUP_GPIO;
+    const bool standby_restart = reset == ESP_RST_SW && standby_state.shutting_down;
+    const bool silent_boot = standby_wake ||
+        power_boot_stays_dark(usb_serial_jtag_is_connected(), standby_restart);
+    standby_state.last_wakeup = wakeup;
+    standby_state.last_reset = reset;
+    if (slept) {
+        if (standby_wake) standby_state.gpio_wakes++;
+        else if (!standby_restart) standby_state.other_wakes++;
+    }
     standby_state.shutting_down = false;
-    if (standby_wake) {
+    if (slept) {
         clock_offset = standby_state.clock_offset;
         alarm_checked = standby_state.alarm_checked;
-        ESP_LOGI(TAG, "Standby wake: GPIO0; waiting for a debounced key press");
+        ESP_LOGI(TAG, "Standby boot: wake=%d reset=%d entries=%lu gpio=%lu other=%lu",
+                 wakeup, reset, (unsigned long)standby_state.sleep_entries,
+                 (unsigned long)standby_state.gpio_wakes, (unsigned long)standby_state.other_wakes);
+        if (standby_wake) ESP_LOGI(TAG, "Waiting for a debounced key press before lighting the screen");
     }
     // The display starts with zero backlight duty. Acquire the light-sleep
     // lock only once the application makes a prepared frame visible.
@@ -1841,13 +1978,16 @@ void app_main(void)
         ESP_LOGW(TAG, "Could not lock light sleep while the screen is lit");
     else if (screen_level == SCREEN_IDLE_BRIGHT)
         esp_pm_lock_acquire(lit_screen_lock);
-    if (!silent_boot && wakeup != ESP_SLEEP_WAKEUP_GPIO) set_screen_level(SCREEN_IDLE_BRIGHT);
+    if (!silent_boot) set_screen_level(SCREEN_IDLE_BRIGHT);
     if (bsp_button_init(key_cb, NULL) != ESP_OK) {
         show_status("Buttons unavailable");
         return;
     }
-    bool ignore_wake_press = wakeup == ESP_SLEEP_WAKEUP_GPIO &&
-                             bsp_button_read_mv() < BSP_BTN_MV_RELEASED_MIN;
+    standby_state.last_key_mv = bsp_button_read_mv();
+    ESP_LOGI(TAG, "Boot input: key_mv=%d usb=%d dark=%d", standby_state.last_key_mv,
+             usb_serial_jtag_is_connected(), silent_boot);
+    bool ignore_wake_press = standby_wake &&
+                             standby_state.last_key_mv < BSP_BTN_MV_RELEASED_MIN;
     audio_ready = bsp_audio_init() == ESP_OK;
     if (audio_ready) bsp_audio_sleep();
     const esp_err_t gauge_result = bsp_battery_init();
@@ -1871,7 +2011,7 @@ void app_main(void)
     const esp_err_t pm_result = esp_pm_configure(&power);
     if (pm_result != ESP_OK) ESP_LOGW(TAG, "Automatic standby unavailable: %s", esp_err_to_name(pm_result));
     bool was_linked = false;
-    bool was_study = false;
+    bool was_research = false;
     bool was_thought = false;
     unsigned old_passkey = 0, old_epoch = 0;
     voice_network_state_t previous_wifi = VOICE_NET_OFF;
@@ -1881,8 +2021,8 @@ void app_main(void)
     TickType_t last_transfer_packet = last_activity;
     for (;;) {
         voice_network_status_t wifi = voice_network_status();
-        if (!ble_linked()) study_phone = thought_phone = false;
-        bool use_cloud = !study_phone && wifi.state == VOICE_NET_CLOUD &&
+        if (!ble_linked()) research_phone = thought_phone = false;
+        bool use_cloud = !research_phone && wifi.state == VOICE_NET_CLOUD &&
                          (cloud_route || (!recording && !waiting));
         bool route_changed = cloud_route != use_cloud;
         cloud_route = use_cloud;
@@ -1894,10 +2034,10 @@ void app_main(void)
             wifi_query_active = false;
             clear_provisioning();
         }
-        if (was_linked != connected || route_changed || was_study != study_phone ||
+        if (was_linked != connected || route_changed || was_research != research_phone ||
             was_thought != thought_phone || (!use_cloud && old_epoch != epoch)) {
             was_linked = connected;
-            was_study = study_phone;
+            was_research = research_phone;
             was_thought = thought_phone;
             thought_menu = false;
             checklist_mode = checklist_menu = false;
@@ -1905,13 +2045,13 @@ void app_main(void)
             old_epoch = epoch;
             waiting = receiving = false;
             sync_slot = -1;
-            if (!thought_storage || study_view != PAGE_STUDY_DECK ||
+            if (!thought_storage || research_view != PAGE_THOUGHT_DECK ||
                 (!connected && thought_backup_has_snapshot() && !thought_backup_count())) {
                 clear_cache();
                 total = 0;
                 follow_view = false;
-                study_view = 0;
-                study_landscape = false;
+                research_view = 0;
+                research_landscape = false;
                 checklist_items = 0;
             }
             if (recording && !file_recording) finish_record(false);
@@ -1921,10 +2061,10 @@ void app_main(void)
                 show_backup_page(index);
             }
             if (connected) {
-                const uint8_t checklist_version = 2;
+                const uint8_t checklist_version = 3;
                 if (thought_phone) send_packet('v', &checklist_version, 1);
                 command('H', thought_phone ? (PAGE_CHECKLIST | PAGE_GRAY | (thought_storage ? (backup_available ? 63 : 31) : 15)) :
-                                           study_phone ? 3 : 1);
+                                           research_phone ? 3 : 1);
             }
         }
         if (!connected && previous_wifi != wifi.state) {

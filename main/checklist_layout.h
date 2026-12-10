@@ -2,8 +2,8 @@
 
 #include <stdbool.h>
 
-// Android StudyPages measures one line at the active font and sends 1.2 times
-// that height. Keeping the marker calculation independent makes it host-testable.
+// Legacy bitmap pages supplied their own row metrics. Native text pages draw
+// vector markers instead; keep the legacy calculation isolated and host-testable.
 #define CHECKLIST_ROW_TOP 36
 #define CHECKLIST_DEFAULT_ROW_STEP 0
 #define CHECKLIST_BOX_HEIGHT 13

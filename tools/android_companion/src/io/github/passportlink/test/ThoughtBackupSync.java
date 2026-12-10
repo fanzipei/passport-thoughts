@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
+/** Synchronizes durable thought text; never renders or measures Passport pages. */
 final class ThoughtBackupSync {
     private static final int LIMIT = 250;
     private static final int MAX_RECORD_BYTES = 2126;
@@ -26,60 +27,47 @@ final class ThoughtBackupSync {
     private final Runnable begin = this::begin;
     private final Runnable timeout = this::retry;
     private final Runnable clock = this::syncClock;
-    private boolean available, dirty, grayscale, expanded, enhanced;
-    private int fontSize;
+    private boolean available, dirty;
     private int id, next, failures;
     private List<Entry> snapshot;
 
+    // The only page payload is UTF-8 text plus basic checklist escapes.
+    // Pagination, wrapping, typeface selection and drawing are owned by Passport.
+    static String nativeText(JSONObject note) {
+        if (note == null) return "";
+        JSONArray items = ThoughtChecklist.items(note);
+        if (items.length() < 2 && !note.optBoolean("passport_checklist_page"))
+            return ThoughtMemory.shortVersion(note);
+        StringBuilder plain = new StringBuilder();
+        String title = ThoughtChecklist.title(note);
+        if (title != null && !title.isEmpty()) plain.append(title);
+        for (int i = 0; i < Math.min(items.length(), ThoughtChecklist.PASSPORT_LIMIT); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            if (plain.length() > 0) plain.append('\n');
+            if (item.optBoolean("continued")) plain.append("  ");
+            else plain.append(item.optBoolean("done") ? "■ " : "□ ");
+            plain.append(item.optString("text").replaceAll("\\s+", " "));
+        }
+        return plain.toString();
+    }
+
     private static final class Entry {
-        final String summary;
         final byte[] text;
         final byte rows;
         final byte[] alarms;
-        final JSONArray items;
-        final String title;
-        final int fontSize;
 
-        Entry(JSONObject note, boolean expanded, boolean enhanced, int fontSize) throws org.json.JSONException {
-            JSONArray tasks = ThoughtChecklist.items(note);
-            items = expanded && (tasks.length() > 1 || note.optBoolean("passport_checklist_page")) ?
-                    new JSONArray(tasks.toString()) : new JSONArray();
-            title = enhanced && items.length() > 0 ? ThoughtChecklist.title(note) : null;
-            StringBuilder plain = new StringBuilder();
-            if (enhanced && items.length() > 0) {
-                if (title != null && !title.isEmpty()) plain.append(title);
-                for (int i = 0; i < items.length(); i++) {
-                    JSONObject item = items.optJSONObject(i);
-                    if (item == null) continue;
-                    if (plain.length() > 0) plain.append('\n');
-                    if (item.optBoolean("continued")) plain.append("  ");
-                    else plain.append(item.optBoolean("done") ? "■ " : "□ ");
-                    plain.append(item.optString("text").replaceAll("\\s+", " "));
-                }
-                summary = plain.toString();
-            } else summary = ThoughtMemory.shortVersion(note);
-            text = summary.getBytes(StandardCharsets.UTF_8);
-            this.fontSize = enhanced ? fontSize : StudyPages.DEFAULT_THOUGHT_SIZE;
-            rows = (byte) ((note.optBoolean("pinned") ? 2 : 1) |
-                    Math.min(items.length(), ThoughtChecklist.PASSPORT_LIMIT) << 2 | (title == null ? 0 : 128));
+        Entry(JSONObject note) {
+            text = nativeText(note).getBytes(StandardCharsets.UTF_8);
+            JSONArray items = ThoughtChecklist.items(note);
+            boolean checklist = items.length() > 1 || note.optBoolean("passport_checklist_page");
+            int count = checklist ? Math.min(items.length(), ThoughtChecklist.PASSPORT_LIMIT) : 0;
+            rows = (byte) ((note.optBoolean("pinned") ? 2 : 1) | count << 2 | (checklist ? 128 : 0));
             JSONArray reminders = note.optJSONArray("reminders");
             ByteBuffer times = ByteBuffer.allocate(4 * ThoughtReminder.LIMIT).order(ByteOrder.LITTLE_ENDIAN);
             for (int i = 0; i < ThoughtReminder.LIMIT; i++)
                 times.putInt(reminders == null ? 0 : (int) reminders.optLong(i));
             alarms = times.array();
-        }
-    }
-
-    private static byte[] deflate(byte[] pixels) {
-        java.util.zip.Deflater compressor = new java.util.zip.Deflater(java.util.zip.Deflater.BEST_COMPRESSION);
-        try {
-            compressor.setInput(pixels);
-            compressor.finish();
-            byte[] output = new byte[MAX_RECORD_BYTES + 1];
-            int size = compressor.deflate(output);
-            return compressor.finished() ? Arrays.copyOf(output, size) : output;
-        } finally {
-            compressor.end();
         }
     }
 
@@ -91,20 +79,11 @@ final class ThoughtBackupSync {
         this.busy = busy;
     }
 
-    void setAvailable(boolean enabled, boolean grayscale, boolean expanded, boolean enhanced, int size) {
+    void setAvailable(boolean enabled) {
         if (!enabled) { disconnect(); return; }
         available = true;
         failures = 0;
-        this.grayscale = grayscale;
-        this.expanded = expanded;
-        this.enhanced = enhanced;
-        this.fontSize = size;
         syncClock();
-        changed();
-    }
-
-    void setSize(int size) {
-        fontSize = size;
         changed();
     }
 
@@ -123,12 +102,12 @@ final class ThoughtBackupSync {
     void syncClock() {
         main.removeCallbacks(clock);
         MainActivity host = activity.get();
-        if (!available || host == null || !host.supportsStudy()) return;
+        if (!available || host == null || !host.supportsThought()) return;
         ZonedDateTime now = ZonedDateTime.now();
         byte[] packet = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN)
                 .put((byte) 't').putShort((short) 0).putInt((int) now.toEpochSecond())
                 .putShort((short) (now.getOffset().getTotalSeconds() / 60)).array();
-        host.sendStudy(packet);
+        host.sendThought(packet);
         main.postDelayed(clock, 300000);
     }
 
@@ -162,29 +141,22 @@ final class ThoughtBackupSync {
 
     private void begin() {
         MainActivity host = activity.get();
-        if (!available || !dirty || snapshot != null || host == null || !host.supportsStudy()) return;
+        if (!available || !dirty || snapshot != null || host == null || !host.supportsThought()) return;
         if (busy.getAsBoolean()) { schedule(1500); return; }
         List<JSONObject> notes = history.get();
-        if (expanded) notes = StudyPages.thoughtPages(notes, enhanced ? fontSize : StudyPages.DEFAULT_THOUGHT_SIZE);
         snapshot = new ArrayList<>();
         MessageDigest hash;
         try { hash = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
-        // Increment the format byte when the backing text or raster format changes.
-        hash.update((byte) (enhanced ? 13 : expanded ? 5 : grayscale ? 4 : 3));
-        if (enhanced) hash.update((byte) fontSize);
+        hash.update((byte) 14);
         for (int i = 0; i < Math.min(LIMIT, notes.size()); i++) {
-            Entry entry;
-            try { entry = new Entry(notes.get(i), expanded, enhanced, fontSize); }
-            catch (org.json.JSONException e) { clearTransfer(); return; }
+            Entry entry = new Entry(notes.get(i));
             snapshot.add(entry);
             hash.update(entry.rows);
             hash.update((byte) entry.text.length);
             hash.update((byte) (entry.text.length >> 8));
             hash.update(entry.text);
             hash.update(entry.alarms);
-            if (expanded) hash.update(entry.items.toString().getBytes(StandardCharsets.UTF_8));
-            if (entry.title != null) hash.update(entry.title.getBytes(StandardCharsets.UTF_8));
         }
         id = (id + 1) & 0xffff;
         next = 0;
@@ -192,7 +164,7 @@ final class ThoughtBackupSync {
         byte[] packet = Arrays.copyOf(PassportProtocol.frame('j', id), 12);
         packet[3] = (byte) snapshot.size();
         System.arraycopy(hash.digest(), 0, packet, 4, 8);
-        host.sendStudy(packet);
+        host.sendThought(packet);
         deadline();
     }
 
@@ -206,50 +178,23 @@ final class ThoughtBackupSync {
             return;
         }
         MainActivity host = activity.get();
-        if (index != next || index >= snapshot.size() || host == null || !host.supportsStudy() || busy.getAsBoolean()) {
+        if (index != next || index >= snapshot.size() || host == null || !host.supportsThought() || busy.getAsBoolean()) {
             retry();
             return;
         }
         next++;
         Entry entry = snapshot.get(index);
         int header = 4 + entry.alarms.length;
-        int budget = MAX_RECORD_BYTES - header - entry.text.length;
-        int format = 6;
-        byte[] picture = new byte[0];
-        if (!enhanced) {
-            byte[] pixels = StudyPages.thought(entry.summary, entry.items, entry.title, entry.fontSize, grayscale);
-            format = grayscale ? 3 : 1;
-            if (expanded && grayscale) {
-                format = 4;
-                picture = deflate(pixels);
-            } else picture = StudySession.pack(pixels);
-            if (picture.length > budget) {
-                byte[] monochrome = StudyPages.thought(
-                        entry.summary, entry.items, entry.title, entry.fontSize, false);
-                format = 1;
-                picture = StudySession.pack(monochrome);
-                if (picture.length > budget) {
-                    format = 4;
-                    picture = deflate(StudyPages.binaryGray(monochrome));
-                }
-            }
-            if (picture.length > budget) {
-                format = 2;
-                picture = StudyPages.compactThought(entry.summary, entry.items, entry.title, entry.fontSize, false);
-            }
-        }
-        if (budget < 0 || picture.length > budget) { retry(); return; }
-        byte[] data = new byte[header + entry.text.length + picture.length];
+        if (header + entry.text.length > MAX_RECORD_BYTES) { retry(); return; }
+        byte[] data = new byte[header + entry.text.length];
         data[0] = entry.rows;
-        int rowStepCode = enhanced || entry.title == null ? 0 : StudyPages.checklistRowStep(entry.fontSize) - 20;
-        data[1] = (byte) (format | rowStepCode << 3);
+        data[1] = 6;
         data[2] = (byte) entry.text.length;
         data[3] = (byte) (entry.text.length >> 8);
         System.arraycopy(entry.alarms, 0, data, 4, entry.alarms.length);
         System.arraycopy(entry.text, 0, data, header, entry.text.length);
-        System.arraycopy(picture, 0, data, header + entry.text.length, picture.length);
 
-        int chunk = host.studyMtu() - 9;
+        int chunk = host.thoughtMtu() - 9;
         if (chunk <= 0) { retry(); return; }
         for (int offset = 0; offset < data.length; offset += chunk) {
             int count = Math.min(chunk, data.length - offset);
@@ -258,9 +203,9 @@ final class ThoughtBackupSync {
             frame[4] = (byte) offset;
             frame[5] = (byte) (offset >> 8);
             System.arraycopy(data, offset, frame, 6, count);
-            host.sendStudy(frame);
+            host.sendThought(frame);
         }
-        host.sendStudy(new byte[] {'l', (byte) id, (byte) (id >> 8), (byte) index,
+        host.sendThought(new byte[] {'l', (byte) id, (byte) (id >> 8), (byte) index,
                 (byte) data.length, (byte) (data.length >> 8)});
         deadline();
     }

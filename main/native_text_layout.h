@@ -29,6 +29,24 @@ static inline int native_text_line_space(int font_line_height)
     return font_line_height > 0 ? (font_line_height + 4) / 5 : 0;
 }
 
+#define NATIVE_TEXT_TITLE_TOP 5
+#define NATIVE_TEXT_TITLE_HEIGHT 29
+
+static inline int native_text_title_y(int page_y)
+{
+    return page_y + NATIVE_TEXT_TITLE_TOP;
+}
+
+static inline int native_text_viewport_y(int page_y, int checklist_title)
+{
+    return page_y + (checklist_title ? NATIVE_TEXT_TITLE_TOP + NATIVE_TEXT_TITLE_HEIGHT : 10);
+}
+
+static inline int native_text_viewport_height(int page_height, int checklist_title)
+{
+    return page_height - (checklist_title ? 9 + NATIVE_TEXT_TITLE_HEIGHT : 20);
+}
+
 static inline int native_text_scroll_offset(int current, int delta, int content_height, int viewport_height)
 {
     if (content_height <= viewport_height) return 0;

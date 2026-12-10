@@ -29,7 +29,6 @@ function Invoke-Tool([string]$Executable, [string[]]$ToolArgs) {
 
 $apkResources = Join-Path $output 'resources.apk'
 $compiledResources = Join-Path $output 'compiled-res.zip'
-$studyResources = Join-Path $output 'compiled-study-res.zip'
 $bytecodeJar = Join-Path $output 'classes.jar'
 $unsigned = Join-Path $output 'unsigned.apk'
 $aligned = Join-Path $output 'aligned.apk'
@@ -39,15 +38,12 @@ $keystore = Join-Path $output 'local-debug.jks'
 $java = Join-Path $javaBin 'java.exe'
 $aapt = Join-Path $BuildTools 'aapt2.exe'
 $sources = @(Get-ChildItem (Join-Path $project 'src') -Recurse -File -Filter '*.java' | ForEach-Object FullName)
-$staging = Join-Path $output 'research-resources'
-Invoke-Tool 'python' @((Join-Path $project 'study_assets.py'),$staging)
 $linkOptions = @()
 if ($LocalProvisioning) { $linkOptions += '--debug-mode' }
 
 Invoke-Tool $aapt @('compile','--dir',(Join-Path $project 'res'),'-o',$compiledResources)
-Invoke-Tool $aapt @('compile','--dir',(Join-Path $staging 'res'),'-o',$studyResources)
 Invoke-Tool $aapt (@('link','-I',$AndroidJar,'--manifest',(Join-Path $project 'AndroidManifest.xml'),'--java',$generated,
-    '-o',$apkResources,$compiledResources,$studyResources) + $linkOptions)
+    '-o',$apkResources,$compiledResources) + $linkOptions)
 $sources += (Join-Path $generated 'io/github/passportlink/test/R.java')
 Invoke-Tool (Join-Path $javaBin 'javac.exe') (@('--release','8','-encoding','UTF-8',
     '-cp',$AndroidJar,'-d',$classes) + $sources)
@@ -55,7 +51,7 @@ Invoke-Tool (Join-Path $javaBin 'jar.exe') @('--create','--file',$bytecodeJar,'-
 Invoke-Tool $java (@('-cp',(Join-Path $BuildTools 'lib/d8.jar'),'com.android.tools.r8.D8',
     '--release','--min-api','26','--lib',$AndroidJar,'--output',$dex,$bytecodeJar))
 Copy-Item -LiteralPath $apkResources -Destination $unsigned -Force
-Invoke-Tool 'python' @((Join-Path $project 'study_assets.py'),'--append-apk',$unsigned,$dex)
+Invoke-Tool 'python' @((Join-Path $project 'apk_assets.py'),'--append-apk',$unsigned,$dex)
 Invoke-Tool (Join-Path $BuildTools 'zipalign.exe') @('-P','16','-f','4',$unsigned,$aligned)
 if (-not (Test-Path -LiteralPath $keystore)) {
     # This key is generated in the ignored build directory for local debug installs.

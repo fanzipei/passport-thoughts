@@ -23,7 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import javax.net.ssl.HttpsURLConnection;
 
-final class StudyClient {
+final class ThoughtClient {
     static final int MODEL_TIMEOUT_MS = 660_000;
     private static final String KIMI_ENDPOINT = "https://api.kimi.com/coding/v1/chat/completions";
     private static final String KIMI_ALTERNATE = "https://api.kimi.ai/coding/v1/chat/completions";
@@ -32,17 +32,20 @@ final class StudyClient {
     final String searchKey;
 
     static final class InvalidCompletion extends IOException {
-        InvalidCompletion() { super("大模型没有返回完整的卡片结构。"); }
-        InvalidCompletion(JSONException cause) { super("大模型没有返回有效的卡片结构。", cause); }
+        InvalidCompletion() { super("大模型没有返回完整的 JSON 结构。"); }
+        InvalidCompletion(JSONException cause) { super("大模型没有返回有效的 JSON 结构。", cause); }
     }
 
-    StudyClient(Context context) throws Exception {
-        JSONObject settings;
-        try (InputStream input = new FileInputStream(new java.io.File(context.getFilesDir(), "study-model.json"))) {
-            settings = new JSONObject(new String(read(input, 16_384), StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            throw new IOException("当前安装未配置大模型。");
+    ThoughtClient(Context context) throws Exception {
+        JSONObject settings = null;
+        // Read settings written by earlier releases without changing the saved data.
+        for (String name : new String[]{"thought-model.json", "thoughtSession-model.json", "study-model.json"}) {
+            try (InputStream input = new FileInputStream(new java.io.File(context.getFilesDir(), name))) {
+                settings = new JSONObject(new String(read(input, 16_384), StandardCharsets.UTF_8));
+                break;
+            } catch (java.io.FileNotFoundException ignored) { }
         }
+        if (settings == null) throw new IOException("当前安装未配置大模型。");
         String source = settings.optString("API_SOURCE");
         kimi = "KIMI-CODE".equalsIgnoreCase(source);
         key = settings.getString("API_KEY");
