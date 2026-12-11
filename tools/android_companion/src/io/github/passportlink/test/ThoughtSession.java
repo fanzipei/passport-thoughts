@@ -45,8 +45,8 @@ final class ThoughtSession {
     private final Runnable audioTimeout = this::checkAudioTimeout;
     private final Runnable refreshPassport = this::notifyPassportChanged;
     private final Runnable releaseProcessing = this::idle;
-    private final ThoughtBackupSync backup = new ThoughtBackupSync(main, () -> host, this::history,
-            this::busyForBackup);
+    private ThoughtBackupSync backup;
+    private ThoughtOfflineSync offline;
     private boolean audioReplay, running, closed, keepingAlive;
     private String processingStage;
     private long stageStarted;
@@ -86,7 +86,18 @@ final class ThoughtSession {
         }
         try { history = new JSONArray(preferences.getString("thoughts", "[]")); }
         catch (Exception ignored) { history = new JSONArray(); }
+        offline = new ThoughtOfflineSync(preferences, () -> host, this::editOfflineOperation,
+                this::offlineOperationsDrained, this::status, this::busyForBackup);
+        backup = new ThoughtBackupSync(main, () -> host, this::history,
+                this::busyForBackup, offline::hasPending, new ThoughtBackupSync.MappingListener() {
+            public void remember(byte[] digest, List<JSONObject> notes) { offline.remember(digest, notes); }
+            public void committed() { offline.committed(); }
+        });
+    }
 
+    private void offlineOperationsDrained() {
+        refreshPages();
+        backup.changed();
     }
 
     List<JSONObject> history() { return ThoughtMemory.ordered(history); }
@@ -175,6 +186,36 @@ final class ThoughtSession {
         return false;
     }
 
+    // 0 means transient storage failure, 1 means applied (or already absent for
+    // delete), and 2 is a permanent conflict that must not target another item.
+    private int editOfflineOperation(String noteId, String itemId, int operation) {
+        JSONObject target = note(noteId);
+        if (operation == 4 || operation == 5) { // Firmware PIN / UNPIN operations.
+            if (target == null) return 2;
+            boolean previous = target.optBoolean("pinned"), desired = operation == 4;
+            if (previous == desired) return 1;
+            try { target.put("pinned", desired); }
+            catch (JSONException e) { throw new IllegalStateException(e); }
+            if (!preferences.edit().putString("thoughts", history.toString()).commit()) {
+                try { target.put("pinned", previous); }
+                catch (JSONException e) { throw new IllegalStateException(e); }
+                return 0;
+            }
+            if (host != null) host.thoughtChanged();
+            return 1;
+        }
+        if (target == null) return operation == ThoughtChecklist.DELETE ? 1 : 2;
+        JSONArray items = ThoughtChecklist.items(target);
+        boolean found = false;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item != null && itemId.equals(item.optString("id"))) { found = true; break; }
+        }
+        if (!found) return operation == ThoughtChecklist.DELETE ? 1 : 2;
+        if (!editChecklist(noteId, itemId, operation)) return 2;
+        return preferences.edit().putString("thoughts", history.toString()).commit() ? 1 : 0;
+    }
+
     private void notifyPassportChanged() {
         main.removeCallbacks(refreshPassport);
         if (!supportsThought()) return;
@@ -214,6 +255,7 @@ final class ThoughtSession {
         linkVersion++;
         nativePages = false;
         checklistPages.clear();
+        offline.setAvailable(false);
         backup.disconnect();
         main.removeCallbacks(refreshPassport);
         clearAudio();
@@ -288,6 +330,7 @@ final class ThoughtSession {
                     error(id);
                     break;
                 }
+                offline.setAvailable((argument & 32) != 0);
                 backup.setAvailable((argument & 32) != 0);
                 // falls through
             case 'G':
@@ -315,6 +358,7 @@ final class ThoughtSession {
             case 'P': page(id, argument, false); break;
             case 'L': page(id, argument, true); break;
             case 'j': backup.receive(packet); break;
+            case 'm': offline.receive(packet); break;
             case 'z':
                 if (packet.length == 13) {
                     java.nio.ByteBuffer sample = java.nio.ByteBuffer.wrap(packet, 3, 10)

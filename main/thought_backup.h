@@ -17,6 +17,7 @@ bool thought_backup_init(void);
 bool thought_backup_has_snapshot(void);
 unsigned thought_backup_count(void);
 bool thought_backup_matches(unsigned count, const uint8_t digest[8]);
+bool thought_backup_digest(uint8_t digest[8]);
 bool thought_backup_begin(unsigned count, const uint8_t digest[8]);
 bool thought_backup_append(size_t offset, const uint8_t *data, size_t size);
 bool thought_backup_finish_item(size_t expected);

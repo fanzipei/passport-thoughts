@@ -47,15 +47,29 @@ esp_err_t adc_cali_raw_to_voltage(adc_cali_handle_t h, int raw, int *mv) {
 }
 int64_t esp_timer_get_time(void) { return clock_us; }
 
-// GPIO + delay stubs for the deep-sleep hand-off (see bsp_button_prepare_deep_sleep).
+// GPIO + delay stubs for light/deep-sleep wake configuration and hand-off.
 static int gpio_direction_calls, gpio_pull_calls, gpio_level_calls, delay_calls, fail_gpio;
 static int gpio_sleep_direction_calls, gpio_sleep_pull_calls, gpio_sleep_sel_calls;
 static int gpio_hold_calls, gpio_unhold_calls;
+static int gpio_input_calls, gpio_wakeup_calls, sleep_wakeup_calls;
 static gpio_num_t gpio_last_pin;
 static gpio_mode_t gpio_last_mode, gpio_last_sleep_mode;
 static gpio_pull_mode_t gpio_last_pull, gpio_last_sleep_pull;
+static gpio_int_type_t gpio_last_intr;
 static int gpio_level = 1;
 
+esp_err_t gpio_input_enable(gpio_num_t pin) {
+    ++gpio_input_calls; gpio_last_pin = pin;
+    return fail_gpio ? ESP_FAIL : ESP_OK;
+}
+esp_err_t gpio_wakeup_enable(gpio_num_t pin, gpio_int_type_t intr_type) {
+    ++gpio_wakeup_calls; gpio_last_pin = pin; gpio_last_intr = intr_type;
+    return fail_gpio ? ESP_FAIL : ESP_OK;
+}
+esp_err_t esp_sleep_enable_gpio_wakeup(void) {
+    ++sleep_wakeup_calls;
+    return fail_gpio ? ESP_FAIL : ESP_OK;
+}
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode) {
     ++gpio_direction_calls; gpio_last_pin = pin; gpio_last_mode = mode;
     return fail_gpio ? ESP_FAIL : ESP_OK;
@@ -127,6 +141,26 @@ static void reset_faults(void) {
 static void assert_clean(void) {
     assert(!adc_live && !cal_live && !live_buttons && !s_ready && !s_adc && !s_cali);
     for (int i = 0; i < BSP_BTN_COUNT; ++i) assert(!s_btn[i]);
+}
+
+static void check_light_sleep_wakeup(void) {
+    reset_faults();
+    gpio_input_calls = gpio_wakeup_calls = sleep_wakeup_calls = 0;
+    gpio_pull_calls = 0; fail_gpio = 0; gpio_level = 1;
+    assert(bsp_button_enable_light_sleep_wakeup() == ESP_ERR_INVALID_STATE);
+    assert(bsp_button_init(event_cb, &events) == ESP_OK);
+    raw_mv = 3300;
+    assert(bsp_button_enable_light_sleep_wakeup() == ESP_OK);
+    assert(gpio_input_calls == 1 && gpio_wakeup_calls == 1 && sleep_wakeup_calls == 1);
+    assert(gpio_pull_calls == 0);  // keep the ADC's analog pull configuration
+    assert(gpio_last_pin == BSP_BTN_GPIO && gpio_last_intr == GPIO_INTR_LOW_LEVEL);
+    assert(bsp_button_read_mv() == 3300);  // digital wake must not break ADC sampling
+
+    fail_gpio = 1;
+    assert(bsp_button_enable_light_sleep_wakeup() == ESP_FAIL);
+    fail_gpio = 0;
+    assert(button_cleanup() == ESP_OK);
+    assert_clean();
 }
 
 // The board hands the shared ADC key pad back to a plain digital input before
@@ -296,6 +330,7 @@ int main(void) {
     assert(adc_live && cal_live && live_buttons == BSP_BTN_COUNT);
     assert(bsp_button_init(event_cb, &events) == ESP_ERR_INVALID_STATE);
     fail_delete = 0; assert(button_cleanup() == ESP_OK); retry_success();
+    check_light_sleep_wakeup();
     check_deep_sleep_prepare();
     puts("BSP button fault-injection and key-lock tests: PASS");
 }

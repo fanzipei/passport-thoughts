@@ -89,6 +89,9 @@ run_static_checks() {
         tests/test_thought_backup.c main/thought_backup.c -o "${test_dir}/test_thought_backup"
     "${test_dir}/test_thought_backup"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_thought_offline.c main/thought_offline.c -o "${test_dir}/test_thought_offline"
+    "${test_dir}/test_thought_offline"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_screen_idle.c -o "${test_dir}/test_screen_idle"
     "${test_dir}/test_screen_idle"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
@@ -157,6 +160,7 @@ run_static_checks() {
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_thought_standby_contract.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_repo.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_glyphs.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tests/test_thought_menu_contract.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_archive_firmware.py
     PYTHONDONTWRITEBYTECODE=1 python3 tests/test_install_passport_skills.py

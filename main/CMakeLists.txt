@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "voice_qa.c" "voice_network.c" "thought_store.c" "thought_backup.c"
+    SRCS "voice_qa.c" "voice_network.c" "thought_store.c" "thought_backup.c" "thought_offline.c"
     INCLUDE_DIRS "."
     REQUIRES bsp bt esp_driver_usb_serial_jtag esp_hw_support esp_pm esp_timer esp_partition esp_rom nvs_flash esp_event esp_netif esp_wifi esp_websocket_client mbedtls
 )

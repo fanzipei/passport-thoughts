@@ -13,11 +13,12 @@ int main(void)
     assert(native_text_line_space(25) == 5);
     assert(native_text_line_space(20) == 4);
     assert(native_text_title_y(58) == 63);
-    assert(native_text_viewport_y(58, 0) == 68);
-    assert(native_text_viewport_y(58, 1) == 92);
-    assert(native_text_viewport_height(232, 0) == 212);
-    assert(native_text_viewport_height(232, 1) == 194);
-    assert(native_text_title_y(58) + NATIVE_TEXT_TITLE_HEIGHT == native_text_viewport_y(58, 1));
+    assert(native_text_viewport_y(34, 0) == 44);
+    assert(native_text_viewport_y(34, 1) == 68);
+    assert(native_text_viewport_height(264, 0) == 244);
+    assert(native_text_viewport_height(264, 1) == 226);
+    assert(native_text_title_y(34) == 39);
+    assert(native_text_title_y(34) + NATIVE_TEXT_TITLE_HEIGHT == native_text_viewport_y(34, 1));
     assert(native_text_scroll_offset(0, -194, 354, 194) == -160);
     assert(native_text_scroll_offset(-160, 0, 354, 194) == -160);
     assert(native_text_scroll_offset(0, -162, 354, 192) == -162);

@@ -19,6 +19,12 @@ typedef enum {
     GPIO_FLOATING,
 } gpio_pull_mode_t;
 
+typedef enum {
+    GPIO_INTR_LOW_LEVEL = 0,
+} gpio_int_type_t;
+
+esp_err_t gpio_input_enable(gpio_num_t pin);
+esp_err_t gpio_wakeup_enable(gpio_num_t pin, gpio_int_type_t intr_type);
 esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode);
 esp_err_t gpio_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t pull);
 esp_err_t gpio_sleep_set_direction(gpio_num_t pin, gpio_mode_t mode);

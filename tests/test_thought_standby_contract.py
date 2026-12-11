@@ -45,12 +45,38 @@ class ThoughtStandbyContractTest(unittest.TestCase):
         self.assertIn("check_reminders(wall_time)", loop)
         self.assertIn("ESP_SLEEP_WAKEUP_GPIO", self.source)
 
-    def test_gpio_wake_requires_a_debounced_press_before_lighting_screen(self) -> None:
+    def test_gpio_key_wakeup_preserves_automatic_light_sleep(self) -> None:
         loop = function_body(self.source, "app_main")
-        self.assertNotIn(
-            "wakeup == ESP_SLEEP_WAKEUP_GPIO && ignore_wake_press) set_screen_level",
+        self.assertIn("bsp_button_enable_light_sleep_wakeup()", loop)
+        self.assertIn(".light_sleep_enable = true", loop)
+        self.assertNotIn(".light_sleep_enable = false", loop)
+        self.assertIn("esp_deep_sleep_enable_gpio_wakeup", self.standby)
+
+    def test_every_light_sleep_gpio_wake_restores_display(self) -> None:
+        callback = function_body(self.source, "light_sleep_exit_cb")
+        self.assertIn("light_sleep_exited = true", callback)
+        self.assertIn("if (app_task) xTaskNotifyGive(app_task)", callback)
+        loop = function_body(self.source, "app_main")
+        self.assertIn(".exit_cb = light_sleep_exit_cb", loop)
+        self.assertIn("esp_pm_light_sleep_register_cbs", loop)
+        self.assertIn("if (light_sleep_exited)", loop)
+        self.assertIn("esp_sleep_get_wakeup_cause()", loop)
+        self.assertIn("standby_state.light_gpio_wakes++", loop)
+        self.assertIn("ignore_wake_press = true", loop)
+        self.assertIn("last_activity = xTaskGetTickCount()", loop)
+        self.assertIn("set_screen_level(SCREEN_IDLE_BRIGHT)", loop)
+        defaults = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
+        self.assertIn("CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y", defaults)
+
+    def test_gpio_wake_restores_screen_without_a_second_press(self) -> None:
+        loop = function_body(self.source, "app_main")
+        self.assertIn(
+            "power_boot_stays_dark(usb_serial_jtag_is_connected(), standby_restart,\n"
+            "                                                   standby_wake)",
             loop,
         )
+        self.assertIn("Function-key wake confirmed; restoring the saved page", loop)
+        self.assertIn("if (ignore_wake_press && key.action == BSP_BTN_PRESS) wake_keys", loop)
         self.assertIn(
             "if (key.action == BSP_BTN_PRESS) set_screen_level(SCREEN_IDLE_BRIGHT)",
             loop,

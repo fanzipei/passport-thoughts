@@ -7,6 +7,7 @@
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
 #include "esp_timer.h"
 #include "driver/gpio.h"
 #include "freertos/task.h"
@@ -287,6 +288,24 @@ esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user) {
 
 uint32_t bsp_button_glitch_count(void) {
     return s_glitches;
+}
+
+esp_err_t bsp_button_enable_light_sleep_wakeup(void) {
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    const gpio_num_t pin = (gpio_num_t)BSP_BTN_GPIO;
+
+    // adc_oneshot_config_channel() calls gpio_config_as_analog(), which disables
+    // the digital input and both pulls. Re-enable only the input: the analog ADC
+    // path remains connected, while the external 10k pull-up defines the idle high.
+    esp_err_t err = gpio_input_enable(pin);
+    if (err == ESP_OK) err = gpio_wakeup_enable(pin, GPIO_INTR_LOW_LEVEL);
+    if (err == ESP_OK) err = esp_sleep_enable_gpio_wakeup();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "GPIO%d 浅睡眠按键唤醒配置失败: %s", (int)pin, esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "GPIO%d 浅睡眠低电平唤醒已启用,数字电平=%d", (int)pin, gpio_get_level(pin));
+    return ESP_OK;
 }
 
 int bsp_button_read_mv(void) {

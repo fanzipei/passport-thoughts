@@ -49,6 +49,13 @@ bool thought_backup_matches(unsigned count, const uint8_t digest[8])
     return bank >= 0 && active.count == count && memcmp(active.digest, digest, 8) == 0;
 }
 
+bool thought_backup_digest(uint8_t digest[8])
+{
+    if (bank < 0 || !digest) return false;
+    memcpy(digest, active.digest, 8);
+    return true;
+}
+
 static int staging(void) { return bank == 0 ? 1 : 0; }
 static size_t slot(unsigned index) { return SECTOR + index * STRIDE; }
 

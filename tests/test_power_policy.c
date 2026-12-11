@@ -38,9 +38,12 @@ int main(void)
     assert(power_main_loop_wait_ms(false, false) == 250);
     assert(power_main_loop_wait_ms(true, false) == 1000);
     assert(power_main_loop_wait_ms(true, true) == 15);
-    assert(!power_boot_stays_dark(true, false));
-    assert(power_boot_stays_dark(true, true));
-    assert(power_boot_stays_dark(false, false));
-    assert(power_boot_stays_dark(false, true));
+    assert(!power_boot_stays_dark(true, false, false));
+    assert(power_boot_stays_dark(true, true, false));
+    assert(power_boot_stays_dark(false, false, false));
+    assert(power_boot_stays_dark(false, true, false));
+    // The wake cause survives even when a short key press has already been released.
+    assert(!power_boot_stays_dark(false, false, true));
+    assert(!power_boot_stays_dark(true, false, true));
     puts("Power policy: display, advertising, connection, sampling and wrap PASS");
 }

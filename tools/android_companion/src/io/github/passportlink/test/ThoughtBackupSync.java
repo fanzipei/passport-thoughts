@@ -18,12 +18,17 @@ import java.util.function.Supplier;
 
 /** Synchronizes durable thought text; never renders or measures Passport pages. */
 final class ThoughtBackupSync {
+    interface MappingListener {
+        void remember(byte[] digest, List<JSONObject> notes);
+        void committed();
+    }
     private static final int LIMIT = 250;
     private static final int MAX_RECORD_BYTES = 2126;
     private final Handler main;
     private final Supplier<MainActivity> activity;
     private final Supplier<List<JSONObject>> history;
-    private final BooleanSupplier busy;
+    private final BooleanSupplier busy, pending;
+    private final MappingListener mappings;
     private final Runnable begin = this::begin;
     private final Runnable timeout = this::retry;
     private final Runnable clock = this::syncClock;
@@ -72,11 +77,13 @@ final class ThoughtBackupSync {
     }
 
     ThoughtBackupSync(Handler main, Supplier<MainActivity> activity, Supplier<List<JSONObject>> history,
-                      BooleanSupplier busy) {
+                      BooleanSupplier busy, BooleanSupplier pending, MappingListener mappings) {
         this.main = main;
         this.activity = activity;
         this.history = history;
         this.busy = busy;
+        this.pending = pending;
+        this.mappings = mappings;
     }
 
     void setAvailable(boolean enabled) {
@@ -89,7 +96,7 @@ final class ThoughtBackupSync {
 
     void changed() {
         dirty = true;
-        if (available && snapshot == null) schedule(1000);
+        if (available && snapshot == null && !pending.getAsBoolean()) schedule(1000);
     }
 
     void disconnect() {
@@ -142,15 +149,16 @@ final class ThoughtBackupSync {
     private void begin() {
         MainActivity host = activity.get();
         if (!available || !dirty || snapshot != null || host == null || !host.supportsThought()) return;
-        if (busy.getAsBoolean()) { schedule(1500); return; }
+        if (busy.getAsBoolean() || pending.getAsBoolean()) { schedule(1500); return; }
         List<JSONObject> notes = history.get();
+        List<JSONObject> mapped = new ArrayList<>(notes.subList(0, Math.min(LIMIT, notes.size())));
         snapshot = new ArrayList<>();
         MessageDigest hash;
         try { hash = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
         hash.update((byte) 14);
-        for (int i = 0; i < Math.min(LIMIT, notes.size()); i++) {
-            Entry entry = new Entry(notes.get(i));
+        for (JSONObject note : mapped) {
+            Entry entry = new Entry(note);
             snapshot.add(entry);
             hash.update(entry.rows);
             hash.update((byte) entry.text.length);
@@ -161,9 +169,11 @@ final class ThoughtBackupSync {
         id = (id + 1) & 0xffff;
         next = 0;
         dirty = false;
+        byte[] digest = hash.digest();
+        mappings.remember(Arrays.copyOf(digest, 8), mapped);
         byte[] packet = Arrays.copyOf(PassportProtocol.frame('j', id), 12);
         packet[3] = (byte) snapshot.size();
-        System.arraycopy(hash.digest(), 0, packet, 4, 8);
+        System.arraycopy(digest, 0, packet, 4, 8);
         host.sendThought(packet);
         deadline();
     }
@@ -172,9 +182,16 @@ final class ThoughtBackupSync {
         if (packet.length != 4 || snapshot == null || PassportProtocol.requestId(packet) != id) return;
         int index = packet[3] & 255;
         if (index == 255) {
+            mappings.committed();
             clearTransfer();
             failures = 0;
-            if (dirty) schedule(1000);
+            if (dirty && !pending.getAsBoolean()) schedule(1000);
+            return;
+        }
+        if (index == 252) { // Passport has operations that must be applied first.
+            clearTransfer();
+            dirty = true;
+            schedule(1000);
             return;
         }
         MainActivity host = activity.get();

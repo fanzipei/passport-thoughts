@@ -34,6 +34,7 @@
 #include "voice_pixels.h"
 #include "thought_store.h"
 #include "thought_backup.h"
+#include "thought_offline.h"
 #include "reminder_tone.h"
 #include <time.h>
 #include <sys/time.h>
@@ -53,6 +54,9 @@ LV_FONT_DECLARE(passport_text_19);
 #define PAGE_GRAY_BYTES (PAGE_W * PAGE_H / 4)
 #define PAGE_X 12
 #define PAGE_Y 58
+// Native pages have their own geometry; legacy bitmap framing stays unchanged.
+#define NATIVE_PAGE_Y (PAGE_Y - 24)
+#define NATIVE_PAGE_H (PAGE_H + 32)
 #define WIRE_MAX 244
 #define SCREEN_BRIGHTNESS POWER_SCREEN_BRIGHTNESS
 #define SCREEN_OFF_MS POWER_SCREEN_OFF_MS
@@ -119,6 +123,7 @@ typedef struct {
 static uint8_t page_data[PAGE_SLOTS][PAGE_GRAY_BYTES];
 #define NATIVE_TEXT_MAX 2110
 static char native_text_data[NATIVE_TEXT_MAX + 1];
+static char native_page_text[NATIVE_TEXT_MAX + 1];
 static uint16_t incoming_text_size;
 static bool incoming_native;
 static page_meta_t cache[PAGE_SLOTS];
@@ -160,6 +165,10 @@ static bool thought_storage, file_recording;
 static bool backup_available, backup_receiving;
 static uint16_t backup_id;
 static uint8_t backup_index, backup_count;
+static bool offline_sending, offline_loaded;
+static uint16_t offline_request;
+static uint32_t offline_operation;
+static TickType_t offline_retry_at;
 static int16_t clock_offset;
 static time_t clock_minute = -1, alarm_checked;
 static RTC_DATA_ATTR struct {
@@ -168,8 +177,9 @@ static RTC_DATA_ATTR struct {
     uint8_t page_index;
     bool shutting_down;
     uint32_t sleep_entries, gpio_wakes, other_wakes;
-    uint8_t last_wakeup, last_reset;
-    int16_t last_key_mv;
+    uint32_t light_gpio_wakes, light_other_wakes;
+    uint8_t last_wakeup, last_reset, last_light_wakeup;
+    int16_t last_key_mv, last_light_key_mv;
 } standby_state;
 #define CLOCK_VALID_SINCE 1704067200
 static int sync_slot = -1;
@@ -184,6 +194,9 @@ static bool ringing;
 static screen_idle_level_t screen_level = SCREEN_IDLE_BRIGHT;
 static TickType_t sleep_idle_since;
 static esp_pm_lock_handle_t lit_screen_lock;
+// Set only by the IDLE-task light-sleep exit callback. The application task must
+// restore the display itself: automatic light sleep never re-enters app_main().
+static volatile bool light_sleep_exited;
 
 static void set_screen_level(screen_idle_level_t level)
 {
@@ -389,19 +402,18 @@ static void draw(void)
     lv_obj_set_style_bg_color(screen, research_ui ? lv_color_white() : lv_color_hex(0xfaf8f2), 0);
     if (checklist_menu || thought_menu) {
         const unsigned choice = checklist_menu ? checklist_action : thought_choice;
-        const char *hint = !linked() ? "\n需要连接手机" : (waiting || sync_slot >= 0) ? "\n正在同步" : "";
         lv_obj_set_style_text_font(message, &passport_menu_20, 0);
         lv_obj_set_style_text_line_space(message, 6, 0);
         if (thought_menu && confirm_delete) {
-            lv_label_set_text_fmt(message, "删除这条闪念？\n%s 取消\n%s 删除%s",
-                                  choice == 0 ? ">" : " ", choice == 1 ? ">" : " ", hint);
+            lv_label_set_text_fmt(message, "删除这条闪念？\n%s 取消\n%s 删除",
+                                  choice == 0 ? ">" : " ", choice == 1 ? ">" : " ");
         } else {
             const char *primary = checklist_menu ?
                 ((checklist_done_items & (1u << checklist_selected)) ? "撤销完成" : "完成") :
                 (research_rows == 2 ? "取消置顶" : "置顶");
-            lv_label_set_text_fmt(message, "%s 返回\n%s %s\n%s 删除\n%s 增加字体\n%s 减小字体%s",
+            lv_label_set_text_fmt(message, "%s 返回\n%s %s\n%s 删除",
                                   choice == 0 ? ">" : " ", choice == 1 ? ">" : " ", primary,
-                                  choice == 2 ? ">" : " ", choice == 3 ? ">" : " ", choice == 4 ? ">" : " ", hint);
+                                  choice == 2 ? ">" : " ");
         }
         lv_obj_remove_flag(message, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(status_label, LV_OBJ_FLAG_HIDDEN);
@@ -410,7 +422,11 @@ static void draw(void)
         lv_obj_set_style_text_line_space(message, 0, 0);
         lv_label_set_text(message, "Hold OK, speak after Recording appears, then release.");
     }
-    if (follow_view) lv_label_set_text(footer, "UP/DOWN  Pick   OK  Ask");
+    const bool thought_deck = thought_storage && research_view == PAGE_THOUGHT_DECK && total;
+    if (thought_deck) {
+        lv_obj_remove_flag(footer, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text_fmt(footer, "%u / %u", page_index + 1, total);
+    } else if (follow_view) lv_label_set_text(footer, "UP/DOWN  Pick   OK  Ask");
     else if (total) lv_label_set_text_fmt(footer, "%u/%u   Hold OK to ask", page_index + 1, total);
     else lv_label_set_text(footer, "Hold OK to ask");
     bsp_lvgl_unlock();
@@ -504,14 +520,14 @@ static bool create_screen(lv_display_t *display)
     offline_title = lv_obj_create(screen);
     lv_obj_remove_style_all(offline_title);
     lv_obj_remove_flag(offline_title, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(offline_title, PAGE_X + 8, native_text_title_y(PAGE_Y));
+    lv_obj_set_pos(offline_title, PAGE_X + 8, native_text_title_y(NATIVE_PAGE_Y));
     lv_obj_set_size(offline_title, PAGE_W - 16, NATIVE_TEXT_TITLE_HEIGHT);
     lv_obj_add_flag(offline_title, LV_OBJ_FLAG_HIDDEN);
     offline_viewport = lv_obj_create(screen);
     lv_obj_remove_style_all(offline_viewport);
     lv_obj_remove_flag(offline_viewport, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(offline_viewport, PAGE_X + 8, PAGE_Y + 10);
-    lv_obj_set_size(offline_viewport, PAGE_W - 16, PAGE_H - 20);
+    lv_obj_set_pos(offline_viewport, PAGE_X + 8, native_text_viewport_y(NATIVE_PAGE_Y, 0));
+    lv_obj_set_size(offline_viewport, PAGE_W - 16, native_text_viewport_height(NATIVE_PAGE_H, 0));
     offline_content = lv_obj_create(offline_viewport);
     lv_obj_remove_style_all(offline_content);
     lv_obj_remove_flag(offline_content, LV_OBJ_FLAG_SCROLLABLE);
@@ -521,7 +537,9 @@ static bool create_screen(lv_display_t *display)
     lv_obj_set_flex_flow(offline_content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(offline_content, native_text_line_space(passport_text_19.line_height), 0);
     lv_obj_add_flag(offline_viewport, LV_OBJ_FLAG_HIDDEN);
-    footer = label_at(16, 295, 208, lv_color_hex(0x315f53));
+    const lv_font_t *clock_font = lv_obj_get_style_text_font(clock_label, LV_PART_MAIN);
+    footer = label_at(16, BSP_LCD_H - clock_font->line_height - 1, 208, lv_color_hex(0x315f53));
+    lv_obj_set_style_text_align(footer, LV_TEXT_ALIGN_CENTER, 0);
     const uint32_t event_count = lv_display_get_event_count(display);
     lv_display_add_event_cb(display, paint_page, LV_EVENT_FLUSH_START, NULL);
     if (lv_display_get_event_count(display) != event_count + 1) {
@@ -775,12 +793,83 @@ static bool ble_send(const uint8_t *wire, size_t len)
     return false;
 }
 
-static bool send_packet(uint8_t type, const uint8_t *data, size_t len)
+static bool send_packet_id(uint8_t type, uint16_t id, const uint8_t *data, size_t len)
 {
     if (len > WIRE_MAX - 3) return false;
-    uint8_t wire[WIRE_MAX] = {type, request_id & 255, request_id >> 8};
+    uint8_t wire[WIRE_MAX] = {type, id & 255, id >> 8};
     if (len) memcpy(wire + 3, data, len);
     return cloud_route ? voice_network_send(wire, len + 3) : ble_send(wire, len + 3);
+}
+
+static bool send_packet(uint8_t type, const uint8_t *data, size_t len)
+{
+    return send_packet_id(type, request_id, data, len);
+}
+
+static bool offline_load(void)
+{
+    thought_offline_reset();
+    nvs_handle_t nvs;
+    esp_err_t result = nvs_open("thought_ops", NVS_READONLY, &nvs);
+    if (result == ESP_ERR_NVS_NOT_FOUND) return true;
+    if (result != ESP_OK) return false;
+    uint8_t data[THOUGHT_OFFLINE_BLOB_MAX];
+    size_t size = sizeof(data);
+    result = nvs_get_blob(nvs, "queue", data, &size);
+    nvs_close(nvs);
+    if (result == ESP_ERR_NVS_NOT_FOUND) return true;
+    return result == ESP_OK && thought_offline_decode(data, size);
+}
+
+static bool offline_save(void)
+{
+    uint8_t data[THOUGHT_OFFLINE_BLOB_MAX];
+    const size_t size = thought_offline_encode(data, sizeof(data));
+    nvs_handle_t nvs;
+    const bool saved = size && nvs_open("thought_ops", NVS_READWRITE, &nvs) == ESP_OK;
+    if (!saved) return false;
+    const bool committed = nvs_set_blob(nvs, "queue", data, size) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+    nvs_close(nvs);
+    return committed;
+}
+
+static bool offline_store_append(unsigned note, unsigned item, unsigned action, const uint8_t digest[8])
+{
+    uint8_t before[THOUGHT_OFFLINE_BLOB_MAX];
+    const size_t size = thought_offline_encode(before, sizeof(before));
+    if (!thought_offline_append(note, item, action, digest)) return false;
+    if (offline_save()) return true;
+    thought_offline_decode(before, size);
+    return false;
+}
+
+static bool offline_store_acknowledge(uint32_t id)
+{
+    uint8_t before[THOUGHT_OFFLINE_BLOB_MAX];
+    const size_t size = thought_offline_encode(before, sizeof(before));
+    if (!thought_offline_acknowledge(id)) return false;
+    if (offline_save()) return true;
+    thought_offline_decode(before, size);
+    return false;
+}
+
+static void sync_offline_operations(TickType_t now)
+{
+    if (!offline_loaded || !linked() || !thought_phone || !backup_available || recording ||
+        sync_slot >= 0 || backup_receiving || !thought_offline_count() ||
+        (offline_sending && (int32_t)(now - offline_retry_at) < 0)) return;
+    thought_offline_op_t op;
+    if (!thought_offline_peek(&op)) return;
+    uint8_t data[THOUGHT_OFFLINE_WIRE_BYTES];
+    for (unsigned i = 0; i < 4; i++) data[i] = op.id >> (8 * i);
+    data[4] = op.note;
+    data[5] = op.item;
+    data[6] = op.operation;
+    memcpy(data + 7, op.digest, 8);
+    offline_operation = op.id;
+    offline_sending = true;
+    offline_retry_at = now + pdMS_TO_TICKS(2000);
+    send_packet_id('m', ++offline_request, data, sizeof(data));
 }
 
 static void update_battery(TickType_t now, bool gauge, bool host)
@@ -916,11 +1005,31 @@ static void command(uint8_t type, uint8_t arg)
     else show_status("Check Bluetooth and retry");
 }
 
+static bool show_backup_page(unsigned index);
+
 static void edit_checklist(void)
 {
-    if (!linked() || waiting || sync_slot >= 0) return;
+    if (waiting || sync_slot >= 0) return;
     const uint8_t action = checklist_action == 1 && (checklist_done_items & (1u << checklist_selected)) ?
         3 : checklist_action;
+    if (!linked()) {
+        uint8_t digest[8], source[THOUGHT_CHECKLIST_LIMIT];
+        if (!offline_loaded || !native_text_page || page_index >= thought_backup_count() ||
+            !thought_backup_digest(digest)) return;
+        memcpy(native_text_data, native_page_text, sizeof(native_text_data));
+        const unsigned visible = thought_offline_apply(native_text_data, digest, page_index, source);
+        if (checklist_selected >= visible) return;
+        if (!offline_store_append(page_index, source[checklist_selected], action, digest)) {
+            show_status("Offline queue full or unavailable");
+            return;
+        }
+        checklist_mode = checklist_menu = false;
+        offline_sending = false;
+        show_backup_page(page_index);
+        offline_notice_until = xTaskGetTickCount() + pdMS_TO_TICKS(2200);
+        show_status("Saved; sync when connected");
+        return;
+    }
     const uint8_t operation[] = {checklist_token & 255, checklist_token >> 8, checklist_selected, action};
     next_request();
     if (send_packet('u', operation, sizeof(operation))) {
@@ -930,15 +1039,24 @@ static void edit_checklist(void)
     } else show_status("Check Bluetooth and retry");
 }
 
-static void adjust_thought_font(bool increase)
+static bool edit_offline_pin(void)
 {
-    if (!linked() || waiting || sync_slot >= 0) return;
-    const uint8_t option[] = {page_index, increase ? 1 : 255};
-    next_request();
-    if (!send_packet('g', option, sizeof(option))) return;
-    clear_cache();
-    thought_menu = checklist_menu = checklist_mode = false;
-    expect_response("Loading...");
+    if (linked() || waiting || sync_slot >= 0 || !offline_loaded || !native_text_page ||
+        page_index >= thought_backup_count()) return false;
+    uint8_t digest[8];
+    if (!thought_backup_digest(digest)) return false;
+    const bool pinned = thought_offline_pinned(digest, page_index, research_rows == 2);
+    const unsigned operation = pinned ? THOUGHT_OFFLINE_UNPIN : THOUGHT_OFFLINE_PIN;
+    if (!offline_store_append(page_index, 0, operation, digest)) {
+        show_status("Offline queue full or unavailable");
+        return true;
+    }
+    thought_menu = false;
+    offline_sending = false;
+    show_backup_page(page_index);
+    offline_notice_until = xTaskGetTickCount() + pdMS_TO_TICKS(2200);
+    show_status("Saved; sync when connected");
+    return true;
 }
 
 static void start_record(void)
@@ -1214,9 +1332,9 @@ static void render_native_text(char *text, bool checklist_title,
     offline_row_count = 0;
     *done_items = *continued_items = 0;
     lv_obj_set_y(offline_content, 0);
-    lv_obj_set_pos(offline_viewport, PAGE_X + 8, native_text_viewport_y(PAGE_Y, checklist_title));
+    lv_obj_set_pos(offline_viewport, PAGE_X + 8, native_text_viewport_y(NATIVE_PAGE_Y, checklist_title));
     lv_obj_set_size(offline_viewport, PAGE_W - 16,
-                    native_text_viewport_height(PAGE_H, checklist_title));
+                    native_text_viewport_height(NATIVE_PAGE_H, checklist_title));
     lv_obj_set_style_pad_row(offline_content,
         checklist_title ? 0 : native_text_line_space(passport_text_19.line_height), 0);
     if (!*text) {
@@ -1281,10 +1399,17 @@ static bool present_native_text(page_meta_t page, unsigned slot, char *text, siz
     for (size_t i = 0; i < text_size; i++) {
         if (text[i] == 0 || (text[i] == '\n' && ++lines > THOUGHT_CHECKLIST_LIMIT + 1)) return false;
     }
+    memcpy(native_page_text, text, text_size + 1);
+    uint8_t digest[8];
+    if (offline_loaded && thought_backup_digest(digest)) {
+        thought_offline_apply(text, digest, page.index, NULL);
+        if (page.rows) page.rows = thought_offline_pinned(digest, page.index, page.rows == 2) ? 2 : 1;
+    }
     if (!bsp_lvgl_lock(300)) return false;
     uint8_t done_items, continued_items;
     render_native_text(text, page.checklist_header, &done_items, &continued_items);
     bsp_lvgl_unlock();
+    page.items = offline_row_count;
     page.done_items = done_items;
     page.continued_items = continued_items;
     page.valid = true;
@@ -1602,10 +1727,9 @@ static void handle_key(key_event_t key)
     if (checklist_mode) {
         if (checklist_menu) {
             if (button == BSP_BTN_UP && checklist_action > 0) checklist_action--;
-            if (button == BSP_BTN_DOWN && checklist_action < 4) checklist_action++;
+            if (button == BSP_BTN_DOWN && checklist_action < 2) checklist_action++;
             if (button == BSP_BTN_OK) {
                 if (checklist_action == 0) checklist_menu = false;
-                else if (checklist_action >= 3) adjust_thought_font(checklist_action == 3);
                 else edit_checklist();
             }
         } else {
@@ -1620,10 +1744,9 @@ static void handle_key(key_event_t key)
     }
     if (thought_menu) {
         if (button == BSP_BTN_UP && thought_choice) thought_choice--;
-        if (button == BSP_BTN_DOWN && thought_choice < (confirm_delete ? 1 : 4)) thought_choice++;
+        if (button == BSP_BTN_DOWN && thought_choice < (confirm_delete ? 1 : 2)) thought_choice++;
         if (button == BSP_BTN_OK) {
-            if (!confirm_delete && thought_choice >= 3) {
-                adjust_thought_font(thought_choice == 3);
+            if (!confirm_delete && thought_choice == 1 && edit_offline_pin()) {
                 draw();
                 return;
             }
@@ -1714,6 +1837,7 @@ static void backup_control(const packet_t *pkt)
         backup_receiving = false;
         thought_backup_abort();
         if (recording || sync_slot >= 0) reply[3] = 253;
+        else if (thought_offline_count()) reply[3] = 252;
         else if (thought_backup_matches(p[3], p + 4)) reply[3] = 255;
         else if (thought_backup_begin(p[3], p + 4)) {
             backup_id = id;
@@ -1767,6 +1891,22 @@ static void handle_rx(const packet_t *pkt)
     }
     if (pkt->ble && thought_phone && backup_available && (p[0] == 'j' || p[0] == 'k' || p[0] == 'l')) {
         backup_control(pkt);
+        return;
+    }
+    if (pkt->ble && thought_phone && p[0] == 'm' && pkt->len == 8 && offline_sending &&
+        (p[1] | (p[2] << 8)) == offline_request && (p[7] == 1 || p[7] == 2)) {
+        uint32_t id;
+        memcpy(&id, p + 3, sizeof(id));
+        if (id == offline_operation && offline_store_acknowledge(id)) {
+            const bool conflict = p[7] == 2;
+            offline_sending = false;
+            offline_retry_at = xTaskGetTickCount();
+            if (!thought_offline_count()) {
+                command('G', 0);
+                offline_notice_until = xTaskGetTickCount() + pdMS_TO_TICKS(4000);
+                show_status(conflict ? "Sync conflict; check phone" : "Offline edits synced");
+            }
+        }
         return;
     }
     if (pkt->ble && thought_phone && p[0] == 't' && pkt->len == 9) {
@@ -1930,6 +2070,18 @@ static void handle_rx(const packet_t *pkt)
     }
 }
 
+static esp_err_t IRAM_ATTR light_sleep_exit_cb(int64_t sleep_time_us, void *arg)
+{
+    (void)sleep_time_us;
+    (void)arg;
+    // IDLE context with flash/cache restoration still in progress. FreeRTOS task
+    // notifications remain in IRAM; wake app_task now so another light-sleep
+    // entry cannot overwrite this GPIO wakeup cause before it is handled.
+    light_sleep_exited = true;
+    if (app_task) xTaskNotifyGive(app_task);
+    return ESP_OK;
+}
+
 static void key_cb(bsp_btn_t button, bsp_btn_ev_t action, void *user)
 {
     (void)user;
@@ -1946,8 +2098,8 @@ void app_main(void)
     const bool slept = standby_state.sleep_entries != 0;
     const bool standby_wake = slept && wakeup == ESP_SLEEP_WAKEUP_GPIO;
     const bool standby_restart = reset == ESP_RST_SW && standby_state.shutting_down;
-    const bool silent_boot = standby_wake ||
-        power_boot_stays_dark(usb_serial_jtag_is_connected(), standby_restart);
+    const bool silent_boot = power_boot_stays_dark(usb_serial_jtag_is_connected(), standby_restart,
+                                                   standby_wake);
     standby_state.last_wakeup = wakeup;
     standby_state.last_reset = reset;
     if (slept) {
@@ -1961,7 +2113,13 @@ void app_main(void)
         ESP_LOGI(TAG, "Standby boot: wake=%d reset=%d entries=%lu gpio=%lu other=%lu",
                  wakeup, reset, (unsigned long)standby_state.sleep_entries,
                  (unsigned long)standby_state.gpio_wakes, (unsigned long)standby_state.other_wakes);
-        if (standby_wake) ESP_LOGI(TAG, "Waiting for a debounced key press before lighting the screen");
+        if (standby_wake) ESP_LOGI(TAG, "Function-key wake confirmed; restoring the saved page");
+    }
+    if (standby_state.light_gpio_wakes || standby_state.light_other_wakes) {
+        ESP_LOGI(TAG, "Light-sleep history: gpio=%lu other=%lu last=%d key_mv=%d",
+                 (unsigned long)standby_state.light_gpio_wakes,
+                 (unsigned long)standby_state.light_other_wakes,
+                 standby_state.last_light_wakeup, standby_state.last_light_key_mv);
     }
     // The display starts with zero backlight duty. Acquire the light-sleep
     // lock only once the application makes a prepared frame visible.
@@ -1979,7 +2137,8 @@ void app_main(void)
     else if (screen_level == SCREEN_IDLE_BRIGHT)
         esp_pm_lock_acquire(lit_screen_lock);
     if (!silent_boot) set_screen_level(SCREEN_IDLE_BRIGHT);
-    if (bsp_button_init(key_cb, NULL) != ESP_OK) {
+    if (bsp_button_init(key_cb, NULL) != ESP_OK ||
+        bsp_button_enable_light_sleep_wakeup() != ESP_OK) {
         show_status("Buttons unavailable");
         return;
     }
@@ -1998,17 +2157,25 @@ void app_main(void)
     }
     thought_storage = thought_store_init();
     backup_available = thought_storage && thought_backup_init();
+    offline_loaded = backup_available && offline_load();
+    if (backup_available && !offline_loaded) ESP_LOGE(TAG, "Offline checklist queue could not be restored");
     if (backup_available && thought_backup_count()) {
         const unsigned saved_page = standby_wake ? standby_state.page_index : 0;
         show_backup_page(saved_page < thought_backup_count() ? saved_page : 0);
     }
     else if (thought_storage) draw();
-    // A GPIO wake alone is not proof of a deliberate press. Keep the panel dark
-    // until the debounced BSP_BTN_PRESS arrives in the normal key-event path.
+    // Do not require another BSP_BTN_PRESS after a GPIO key wake: the original
+    // short press may already have ended during peripheral initialization.
+    // ignore_wake_press/wake_keys still consume events from a key held at boot.
     if (!thought_storage && !voice_network_start(cloud_receive)) ESP_LOGW(TAG, "Wi-Fi setup unavailable");
+    // Automatic light sleep resumes the interrupted task instead of app_main().
+    // Register the exit notification before allowing the first sleep, so every
+    // GPIO wake can explicitly restore the prepared frame and its PM lock.
     const esp_pm_config_t power = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
                                    .min_freq_mhz = 40, .light_sleep_enable = true};
-    const esp_err_t pm_result = esp_pm_configure(&power);
+    esp_pm_sleep_cbs_register_config_t sleep_cbs = {.exit_cb = light_sleep_exit_cb};
+    esp_err_t pm_result = esp_pm_light_sleep_register_cbs(&sleep_cbs);
+    if (pm_result == ESP_OK) pm_result = esp_pm_configure(&power);
     if (pm_result != ESP_OK) ESP_LOGW(TAG, "Automatic standby unavailable: %s", esp_err_to_name(pm_result));
     bool was_linked = false;
     bool was_research = false;
@@ -2019,7 +2186,34 @@ void app_main(void)
     bool battery_host = false;
     TickType_t last_activity = xTaskGetTickCount();
     TickType_t last_transfer_packet = last_activity;
+    bool light_wake_restore = false;
     for (;;) {
+        if (light_sleep_exited) {
+            light_sleep_exited = false;
+            const esp_sleep_wakeup_cause_t light_wakeup = esp_sleep_get_wakeup_cause();
+            standby_state.last_light_wakeup = light_wakeup;
+            if (light_wakeup == ESP_SLEEP_WAKEUP_GPIO) {
+                standby_state.light_gpio_wakes++;
+                standby_state.last_light_key_mv = bsp_button_read_mv();
+                ESP_LOGI(TAG, "Light-sleep GPIO wake: screen=%d key_mv=%d",
+                         screen_level, standby_state.last_light_key_mv);
+                if (screen_level == SCREEN_IDLE_OFF) light_wake_restore = true;
+            } else {
+                standby_state.light_other_wakes++;
+            }
+        }
+        if (light_wake_restore) {
+            // Restore before dispatching queued key events. The press that woke
+            // the panel is wake-only, even when its ADC event arrives late.
+            if (screen_level == SCREEN_IDLE_OFF) {
+                ignore_wake_press = true;
+                last_activity = xTaskGetTickCount();
+                sleep_idle_since = last_activity;
+                set_screen_level(SCREEN_IDLE_BRIGHT);
+            }
+            // A contended LVGL lock must not permanently lose the wake request.
+            light_wake_restore = screen_level == SCREEN_IDLE_OFF;
+        }
         voice_network_status_t wifi = voice_network_status();
         if (!ble_linked()) research_phone = thought_phone = false;
         bool use_cloud = !research_phone && wifi.state == VOICE_NET_CLOUD &&
@@ -2031,6 +2225,7 @@ void app_main(void)
         if (old_epoch != epoch) {
             thought_backup_abort();
             backup_receiving = false;
+            offline_sending = false;
             wifi_query_active = false;
             clear_provisioning();
         }
@@ -2056,12 +2251,14 @@ void app_main(void)
             }
             if (recording && !file_recording) finish_record(false);
             show_status(connected ? "Ready" : "Tap with Android to connect");
-            if (!connected && !total && thought_backup_count()) {
+            if (!connected && thought_backup_count()) {
+                // Offline edits must target the exact durable snapshot, not a
+                // newer phone page whose backup transfer may have been interrupted.
                 unsigned index = page_index < thought_backup_count() ? page_index : 0;
                 show_backup_page(index);
             }
             if (connected) {
-                const uint8_t checklist_version = 3;
+                const uint8_t checklist_version = 4;
                 if (thought_phone) send_packet('v', &checklist_version, 1);
                 command('H', thought_phone ? (PAGE_CHECKLIST | PAGE_GRAY | (thought_storage ? (backup_available ? 63 : 31) : 15)) :
                                            research_phone ? 3 : 1);
@@ -2123,6 +2320,7 @@ void app_main(void)
             draw();
         }
         sync_recording(now);
+        sync_offline_operations(now);
         if (screen_level != SCREEN_IDLE_BRIGHT && !interactive && !waiting && sync_slot < 0)
             thought_store_prepare_step();
         if (waiting && (int32_t)(now - deadline) >= 0) {
@@ -2144,11 +2342,11 @@ void app_main(void)
         }
         if (ringing) play_reminder_chunk();
         update_advertising(now);
-        update_connection_params(now, last_activity, interactive || backup_receiving ||
+        update_connection_params(now, last_activity, interactive || backup_receiving || offline_sending ||
                                  receiving || waiting || sync_slot >= 0);
         const unsigned hold = (usb_host ? 1 : 0) | (interactive ? 2 : 0) | (wake_keys ? 4 : 0) |
                               (backup_receiving ? 8 : 0) | (receiving ? 16 : 0) |
-                              (waiting ? 32 : 0) | (sync_slot >= 0 ? 64 : 0);
+                              (waiting ? 32 : 0) | (sync_slot >= 0 ? 64 : 0) | (offline_sending ? 128 : 0);
         const bool busy = hold != 0;
         static unsigned logged_hold = UINT32_MAX;
         if (screen_level == SCREEN_IDLE_OFF && hold != logged_hold) {
