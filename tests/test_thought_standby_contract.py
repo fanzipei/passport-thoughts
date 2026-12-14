@@ -48,19 +48,23 @@ class ThoughtStandbyContractTest(unittest.TestCase):
     def test_gpio_key_wakeup_preserves_automatic_light_sleep(self) -> None:
         loop = function_body(self.source, "app_main")
         self.assertIn("bsp_button_enable_light_sleep_wakeup()", loop)
-        self.assertIn(".light_sleep_enable = true", loop)
-        self.assertNotIn(".light_sleep_enable = false", loop)
+        self.assertIn(".light_sleep_enable = gpio_light_wakeup && lit_screen_lock", loop)
+        self.assertIn("gpio_light_wakeup = bsp_button_enable_light_sleep_wakeup() == ESP_OK", loop)
         self.assertIn("esp_deep_sleep_enable_gpio_wakeup", self.standby)
 
     def test_every_light_sleep_gpio_wake_restores_display(self) -> None:
         callback = function_body(self.source, "light_sleep_exit_cb")
-        self.assertIn("light_sleep_exited = true", callback)
+        self.assertIn("if (sleep_time_us <= 0) return ESP_OK", callback)
+        self.assertIn("light_key_causes = causes", callback)
+        self.assertLess(callback.index("if (!(causes & BIT(ESP_SLEEP_WAKEUP_GPIO))) return ESP_OK"),
+                        callback.index("xTaskNotifyGive"))
         self.assertIn("if (app_task) xTaskNotifyGive(app_task)", callback)
         loop = function_body(self.source, "app_main")
         self.assertIn(".exit_cb = light_sleep_exit_cb", loop)
         self.assertIn("esp_pm_light_sleep_register_cbs", loop)
-        self.assertIn("if (light_sleep_exited)", loop)
-        self.assertIn("esp_sleep_get_wakeup_cause()", loop)
+        self.assertIn("if (light_key_causes)", loop)
+        self.assertIn("esp_sleep_get_wakeup_causes()", loop)
+        self.assertIn("esp_sleep_get_wakeup_causes()", callback)
         self.assertIn("standby_state.light_gpio_wakes++", loop)
         self.assertIn("ignore_wake_press = true", loop)
         self.assertIn("last_activity = xTaskGetTickCount()", loop)
@@ -76,11 +80,34 @@ class ThoughtStandbyContractTest(unittest.TestCase):
             loop,
         )
         self.assertIn("Function-key wake confirmed; restoring the saved page", loop)
+        self.assertIn("(wake_causes & BIT(ESP_SLEEP_WAKEUP_GPIO))", loop)
+        self.assertIn("bool screen_wake_pending = !silent_boot && screen_level == SCREEN_IDLE_OFF", loop)
+        self.assertLess(loop.index("show_backup_page(saved_page"), loop.index("if (screen_wake_pending)"))
+
+    def test_screen_wake_survives_a_failed_display_restore(self) -> None:
+        loop = function_body(self.source, "app_main")
         self.assertIn("if (ignore_wake_press && key.action == BSP_BTN_PRESS) wake_keys", loop)
-        self.assertIn(
-            "if (key.action == BSP_BTN_PRESS) set_screen_level(SCREEN_IDLE_BRIGHT)",
-            loop,
+        self.assertRegex(
+            loop, r"if \(key.action == BSP_BTN_PRESS && screen_level == SCREEN_IDLE_OFF\)\s*\{\s+"
+            r"wake_trace.dark_presses\+\+;\s+"
+            r"screen_wake_pending = true;",
         )
+        self.assertIn("screen_wake_pending = screen_level == SCREEN_IDLE_OFF", loop)
+        self.assertIn("battery_at = last_activity;", loop)
+        self.assertIn("const bool busy = hold != 0 || screen_wake_pending", loop)
+        display = function_body(self.source, "set_screen_level")
+        self.assertIn("error = bsp_display_backlight(SCREEN_BRIGHTNESS)", display)
+        self.assertLess(display.index("if (error != ESP_OK)"), display.index("wake_trace.visible++"))
+
+    def test_wake_renders_in_lvgl_task_before_enabling_the_panel(self) -> None:
+        display = function_body(self.source, "set_screen_level")
+        create = function_body(self.source, "create_screen")
+        complete = function_body(self.source, "wake_frame_rendered")
+        self.assertNotIn("lv_refr_now", self.source)
+        self.assertIn("wake_frame_rendered, LV_EVENT_REFR_READY", create)
+        self.assertIn("wake_frame == FRAME_WAITING", complete)
+        self.assertLess(display.index("esp_pm_lock_acquire"), display.index("lv_timer_ready(refresh)"))
+        self.assertLess(display.index("wake_frame != FRAME_READY"), display.index("bsp_display_set_enabled(true)"))
 
 
 if __name__ == "__main__":

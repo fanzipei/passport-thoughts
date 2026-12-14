@@ -21,8 +21,8 @@ esp_lcd_panel_handle_t bsp_display_panel(void);
 // 取底层 panel io 句柄(LVGL 接入需要)。未初始化返回 NULL。
 esp_lcd_panel_io_handle_t bsp_display_io(void);
 
-// 背光亮度 0..100(%)。LEDC PWM,0=全灭。
-void bsp_display_backlight(uint8_t percent);
+// 背光亮度 0..100(%)。0 时切换为低电平输出并保持，非零时恢复 PWM。调用方须串行访问。
+esp_err_t bsp_display_backlight(uint8_t percent);
 
 // Control panel output without resetting it or clearing its display memory.
 // Serialize this call with renderer access when using LVGL.

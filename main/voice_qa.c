@@ -177,8 +177,9 @@ static RTC_DATA_ATTR struct {
     uint8_t page_index;
     bool shutting_down;
     uint32_t sleep_entries, gpio_wakes, other_wakes;
-    uint32_t light_gpio_wakes, light_other_wakes;
-    uint8_t last_wakeup, last_reset, last_light_wakeup;
+    uint32_t light_gpio_wakes;
+    uint32_t last_wakeup, last_light_wakeup;
+    uint8_t last_reset;
     int16_t last_key_mv, last_light_key_mv;
 } standby_state;
 #define CLOCK_VALID_SINCE 1704067200
@@ -194,9 +195,31 @@ static bool ringing;
 static screen_idle_level_t screen_level = SCREEN_IDLE_BRIGHT;
 static TickType_t sleep_idle_since;
 static esp_pm_lock_handle_t lit_screen_lock;
+// Both the application and LVGL access this state with the LVGL mutex held.
+static enum { FRAME_IDLE, FRAME_WAITING, FRAME_READY } wake_frame;
+typedef enum {
+    WAKE_BOOT, WAKE_DARK, WAKE_REFRESH, WAKE_PANEL,
+    WAKE_BACKLIGHT, WAKE_BRIGHT, WAKE_DEEP_SLEEP,
+} wake_stage_t;
+// RTC no-init retains the last wake stage through a warm reset while USB
+// logging is unavailable. A cold power-on starts a new observation.
+#define WAKE_TRACE_MAGIC 0x57414b33u
+static RTC_NOINIT_ATTR struct {
+    uint32_t magic, boots, dark_presses, gpio_light, gpio_deep, visible;
+    uint32_t light_exits, deep_attempts, deep_starts, dark_transitions;
+    wake_stage_t stage, stage_before_reset;
+    esp_reset_reason_t reset;
+    esp_err_t display_error;
+} wake_trace;
 // Set only by the IDLE-task light-sleep exit callback. The application task must
 // restore the display itself: automatic light sleep never re-enters app_main().
-static volatile bool light_sleep_exited;
+static volatile uint32_t light_key_causes;
+
+static void wake_frame_rendered(lv_event_t *event)
+{
+    (void)event;
+    if (wake_frame == FRAME_WAITING) wake_frame = FRAME_READY;
+}
 
 static void set_screen_level(screen_idle_level_t level)
 {
@@ -205,19 +228,48 @@ static void set_screen_level(screen_idle_level_t level)
     lv_display_t *display = lv_obj_get_display(screen);
     lv_timer_t *refresh = lv_display_get_refr_timer(display);
     if (level == SCREEN_IDLE_OFF) {
-        bsp_display_backlight(0);
+        esp_err_t off = bsp_display_backlight(0);
+        if (off != ESP_OK) {
+            wake_trace.display_error = off;
+            bsp_lvgl_unlock();
+            return;
+        }
         bsp_display_set_enabled(false);
         lv_display_enable_invalidation(display, false);
         if (refresh) lv_timer_pause(refresh);
         sleep_idle_since = xTaskGetTickCount();
         if (lit_screen_lock) esp_pm_lock_release(lit_screen_lock);
+        wake_trace.dark_transitions++;
+        wake_trace.stage = WAKE_DARK;
     } else {
-        lv_display_enable_invalidation(display, true);
-        lv_obj_invalidate(screen);
-        lv_refr_now(display);
-        if (bsp_display_set_enabled(true) != ESP_OK) {
+        if (wake_frame == FRAME_IDLE) {
+            if (lit_screen_lock) esp_pm_lock_acquire(lit_screen_lock);
+            wake_frame = FRAME_WAITING;
+            wake_trace.stage = WAKE_REFRESH;
+            // Render on the LVGL task's stack. The panel and backlight stay
+            // dark until that task has prepared the frame.
+            lv_display_enable_invalidation(display, true);
+            lv_timer_resume(refresh);
+            lv_obj_invalidate(screen);
+            lv_timer_ready(refresh);
+        }
+        if (wake_frame != FRAME_READY) {
+            bsp_lvgl_unlock();
+            return;
+        }
+        wake_frame = FRAME_IDLE;
+        wake_trace.stage = WAKE_PANEL;
+        esp_err_t error = bsp_display_set_enabled(true);
+        if (error == ESP_OK) {
+            wake_trace.stage = WAKE_BACKLIGHT;
+            error = bsp_display_backlight(SCREEN_BRIGHTNESS);
+        }
+        if (error != ESP_OK) {
+            wake_trace.display_error = error;
+            bsp_display_set_enabled(false);
             lv_display_enable_invalidation(display, false);
             if (refresh) lv_timer_pause(refresh);
+            if (lit_screen_lock) esp_pm_lock_release(lit_screen_lock);
             bsp_lvgl_unlock();
             return;
         }
@@ -225,8 +277,8 @@ static void set_screen_level(screen_idle_level_t level)
             lv_timer_set_period(refresh, POWER_SCREEN_REFRESH_MS);
             lv_timer_resume(refresh);
         }
-        if (lit_screen_lock) esp_pm_lock_acquire(lit_screen_lock);
-        bsp_display_backlight(SCREEN_BRIGHTNESS);
+        wake_trace.stage = WAKE_BRIGHT;
+        wake_trace.visible++;
     }
     screen_level = level;
     ESP_LOGI(TAG, "Screen: %s", level == SCREEN_IDLE_OFF ? "off" : "bright");
@@ -542,7 +594,8 @@ static bool create_screen(lv_display_t *display)
     lv_obj_set_style_text_align(footer, LV_TEXT_ALIGN_CENTER, 0);
     const uint32_t event_count = lv_display_get_event_count(display);
     lv_display_add_event_cb(display, paint_page, LV_EVENT_FLUSH_START, NULL);
-    if (lv_display_get_event_count(display) != event_count + 1) {
+    lv_display_add_event_cb(display, wake_frame_rendered, LV_EVENT_REFR_READY, NULL);
+    if (!lv_display_get_refr_timer(display) || lv_display_get_event_count(display) != event_count + 2) {
         bsp_lvgl_unlock();
         return false;
     }
@@ -874,13 +927,15 @@ static void sync_offline_operations(TickType_t now)
 
 static void update_battery(TickType_t now, bool gauge, bool host)
 {
-    static thought_battery_t estimate;
-    static TickType_t sampled_at, reported_at, logged_at;
+    static RTC_DATA_ATTR thought_battery_t estimate;
+    static RTC_DATA_ATTR time_t sampled_at;
+    static TickType_t reported_at, logged_at;
     const int raw_soc = gauge ? bsp_battery_soc_q8() : -1;
     const int mv = gauge ? bsp_battery_mv() : -1;
     const bool source_changed = host != estimate.host;
-    const bool gap = sampled_at && now - sampled_at > pdMS_TO_TICKS(15000);
-    sampled_at = now;
+    const time_t sample_time = time(NULL);
+    const bool gap = estimate.ready && (sample_time < sampled_at || sample_time - sampled_at > 180);
+    sampled_at = sample_time;
     const int soc = thought_battery_update(&estimate, raw_soc, mv, host, gap);
     const bool powered = host || estimate.charging;
     if (!logged_at || source_changed || (host && now - logged_at >= pdMS_TO_TICKS(60000))) {
@@ -888,7 +943,7 @@ static void update_battery(TickType_t now, bool gauge, bool host)
                  raw_soc, mv, soc, host, estimate.charging);
         logged_at = now;
     }
-    if (bsp_lvgl_lock(80)) {
+    if ((battery_percent != soc || battery_powered != powered) && bsp_lvgl_lock(80)) {
         battery_percent = soc;
         battery_powered = powered;
         if (soc >= 0) {
@@ -1609,6 +1664,7 @@ static void enter_standby(void)
     standby_state.alarm_checked = alarm_checked;
     standby_state.clock_offset = clock_offset;
     standby_state.page_index = page_index;
+    wake_trace.deep_attempts++;
     standby_state.sleep_entries++;
     standby_state.shutting_down = true;
     atomic_store(&ble_stopping, true);
@@ -1628,6 +1684,8 @@ static void enter_standby(void)
     if (!bsp_lvgl_lock(1000)) esp_restart();
     bsp_display_prepare_deep_sleep();
     ESP_LOGI(TAG, "Deep sleep: waiting for a function key");
+    wake_trace.deep_starts++;
+    wake_trace.stage = WAKE_DEEP_SLEEP;
     esp_deep_sleep_start();
 }
 
@@ -2072,12 +2130,17 @@ static void handle_rx(const packet_t *pkt)
 
 static esp_err_t IRAM_ATTR light_sleep_exit_cb(int64_t sleep_time_us, void *arg)
 {
-    (void)sleep_time_us;
     (void)arg;
-    // IDLE context with flash/cache restoration still in progress. FreeRTOS task
-    // notifications remain in IRAM; wake app_task now so another light-sleep
-    // entry cannot overwrite this GPIO wakeup cause before it is handled.
-    light_sleep_exited = true;
+    // PM also calls this when it skips sleep. The previous wake cause is still
+    // visible in that case and must not be interpreted as another button press.
+    if (sleep_time_us <= 0) return ESP_OK;
+    // Keep diagnostics in retained RAM. No logging or task wake on timer exits.
+    wake_trace.light_exits++;
+    // IDF calls this after esp_light_sleep_start returns. Timer-only wakes
+    // (including ADC polling) must not run the full application loop.
+    const uint32_t causes = esp_sleep_get_wakeup_causes();
+    if (!(causes & BIT(ESP_SLEEP_WAKEUP_GPIO))) return ESP_OK;
+    light_key_causes = causes;
     if (app_task) xTaskNotifyGive(app_task);
     return ESP_OK;
 }
@@ -2093,14 +2156,23 @@ static void key_cb(bsp_btn_t button, bsp_btn_ev_t action, void *user)
 void app_main(void)
 {
     app_task = xTaskGetCurrentTaskHandle();
-    const esp_sleep_wakeup_cause_t wakeup = esp_sleep_get_wakeup_cause();
+    const uint32_t wake_causes = esp_sleep_get_wakeup_causes();
     const esp_reset_reason_t reset = esp_reset_reason();
+    if (reset == ESP_RST_POWERON || wake_trace.magic != WAKE_TRACE_MAGIC)
+        memset(&wake_trace, 0, sizeof(wake_trace));
+    wake_trace.magic = WAKE_TRACE_MAGIC;
+    wake_trace.stage_before_reset = wake_trace.stage;
+    wake_trace.stage = WAKE_BOOT;
+    wake_trace.reset = reset;
+    wake_trace.boots++;
     const bool slept = standby_state.sleep_entries != 0;
-    const bool standby_wake = slept && wakeup == ESP_SLEEP_WAKEUP_GPIO;
+    const bool standby_wake = reset == ESP_RST_DEEPSLEEP &&
+                              (wake_causes & BIT(ESP_SLEEP_WAKEUP_GPIO));
+    if (standby_wake) wake_trace.gpio_deep++;
     const bool standby_restart = reset == ESP_RST_SW && standby_state.shutting_down;
     const bool silent_boot = power_boot_stays_dark(usb_serial_jtag_is_connected(), standby_restart,
                                                    standby_wake);
-    standby_state.last_wakeup = wakeup;
+    standby_state.last_wakeup = wake_causes;
     standby_state.last_reset = reset;
     if (slept) {
         if (standby_wake) standby_state.gpio_wakes++;
@@ -2110,16 +2182,15 @@ void app_main(void)
     if (slept) {
         clock_offset = standby_state.clock_offset;
         alarm_checked = standby_state.alarm_checked;
-        ESP_LOGI(TAG, "Standby boot: wake=%d reset=%d entries=%lu gpio=%lu other=%lu",
-                 wakeup, reset, (unsigned long)standby_state.sleep_entries,
+        ESP_LOGI(TAG, "Standby boot: causes=0x%lx reset=%d entries=%lu gpio=%lu other=%lu",
+                 (unsigned long)wake_causes, reset, (unsigned long)standby_state.sleep_entries,
                  (unsigned long)standby_state.gpio_wakes, (unsigned long)standby_state.other_wakes);
         if (standby_wake) ESP_LOGI(TAG, "Function-key wake confirmed; restoring the saved page");
     }
-    if (standby_state.light_gpio_wakes || standby_state.light_other_wakes) {
-        ESP_LOGI(TAG, "Light-sleep history: gpio=%lu other=%lu last=%d key_mv=%d",
+    if (standby_state.light_gpio_wakes) {
+        ESP_LOGI(TAG, "Light-sleep history: gpio=%lu causes=0x%lx key_mv=%d",
                  (unsigned long)standby_state.light_gpio_wakes,
-                 (unsigned long)standby_state.light_other_wakes,
-                 standby_state.last_light_wakeup, standby_state.last_light_key_mv);
+                 (unsigned long)standby_state.last_light_wakeup, standby_state.last_light_key_mv);
     }
     // The display starts with zero backlight duty. Acquire the light-sleep
     // lock only once the application makes a prepared frame visible.
@@ -2136,15 +2207,14 @@ void app_main(void)
         ESP_LOGW(TAG, "Could not lock light sleep while the screen is lit");
     else if (screen_level == SCREEN_IDLE_BRIGHT)
         esp_pm_lock_acquire(lit_screen_lock);
-    if (!silent_boot) set_screen_level(SCREEN_IDLE_BRIGHT);
-    if (bsp_button_init(key_cb, NULL) != ESP_OK ||
-        bsp_button_enable_light_sleep_wakeup() != ESP_OK) {
+    if (bsp_button_init(key_cb, NULL) != ESP_OK) {
         show_status("Buttons unavailable");
         return;
     }
+    const bool gpio_light_wakeup = bsp_button_enable_light_sleep_wakeup() == ESP_OK;
     standby_state.last_key_mv = bsp_button_read_mv();
-    ESP_LOGI(TAG, "Boot input: key_mv=%d usb=%d dark=%d", standby_state.last_key_mv,
-             usb_serial_jtag_is_connected(), silent_boot);
+    ESP_LOGI(TAG, "Boot input: reset=%d key_mv=%d usb=%d dark=%d", reset,
+             standby_state.last_key_mv, usb_serial_jtag_is_connected(), silent_boot);
     bool ignore_wake_press = standby_wake &&
                              standby_state.last_key_mv < BSP_BTN_MV_RELEASED_MIN;
     audio_ready = bsp_audio_init() == ESP_OK;
@@ -2160,21 +2230,18 @@ void app_main(void)
     offline_loaded = backup_available && offline_load();
     if (backup_available && !offline_loaded) ESP_LOGE(TAG, "Offline checklist queue could not be restored");
     if (backup_available && thought_backup_count()) {
-        const unsigned saved_page = standby_wake ? standby_state.page_index : 0;
+        const unsigned saved_page = standby_wake && slept ? standby_state.page_index : 0;
         show_backup_page(saved_page < thought_backup_count() ? saved_page : 0);
     }
     else if (thought_storage) draw();
-    // Do not require another BSP_BTN_PRESS after a GPIO key wake: the original
-    // short press may already have ended during peripheral initialization.
-    // ignore_wake_press/wake_keys still consume events from a key held at boot.
     if (!thought_storage && !voice_network_start(cloud_receive)) ESP_LOGW(TAG, "Wi-Fi setup unavailable");
     // Automatic light sleep resumes the interrupted task instead of app_main().
     // Register the exit notification before allowing the first sleep, so every
     // GPIO wake can explicitly restore the prepared frame and its PM lock.
     const esp_pm_config_t power = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-                                   .min_freq_mhz = 40, .light_sleep_enable = true};
+                                   .min_freq_mhz = 40, .light_sleep_enable = gpio_light_wakeup && lit_screen_lock};
     esp_pm_sleep_cbs_register_config_t sleep_cbs = {.exit_cb = light_sleep_exit_cb};
-    esp_err_t pm_result = esp_pm_light_sleep_register_cbs(&sleep_cbs);
+    esp_err_t pm_result = power.light_sleep_enable ? esp_pm_light_sleep_register_cbs(&sleep_cbs) : ESP_OK;
     if (pm_result == ESP_OK) pm_result = esp_pm_configure(&power);
     if (pm_result != ESP_OK) ESP_LOGW(TAG, "Automatic standby unavailable: %s", esp_err_to_name(pm_result));
     bool was_linked = false;
@@ -2184,35 +2251,24 @@ void app_main(void)
     voice_network_state_t previous_wifi = VOICE_NET_OFF;
     TickType_t battery_at = 0;
     bool battery_host = false;
+    TickType_t usb_trace_since = 0;
+    bool trace_pending = false, trace_usb_host = false;
     TickType_t last_activity = xTaskGetTickCount();
     TickType_t last_transfer_packet = last_activity;
-    bool light_wake_restore = false;
+    // Bring up the page and peripherals before enabling the first frame. A
+    // short deep-sleep wake press can finish before the ADC starts polling.
+    bool screen_wake_pending = !silent_boot && screen_level == SCREEN_IDLE_OFF;
     for (;;) {
-        if (light_sleep_exited) {
-            light_sleep_exited = false;
-            const esp_sleep_wakeup_cause_t light_wakeup = esp_sleep_get_wakeup_cause();
-            standby_state.last_light_wakeup = light_wakeup;
-            if (light_wakeup == ESP_SLEEP_WAKEUP_GPIO) {
-                standby_state.light_gpio_wakes++;
-                standby_state.last_light_key_mv = bsp_button_read_mv();
-                ESP_LOGI(TAG, "Light-sleep GPIO wake: screen=%d key_mv=%d",
-                         screen_level, standby_state.last_light_key_mv);
-                if (screen_level == SCREEN_IDLE_OFF) light_wake_restore = true;
-            } else {
-                standby_state.light_other_wakes++;
-            }
-        }
-        if (light_wake_restore) {
-            // Restore before dispatching queued key events. The press that woke
-            // the panel is wake-only, even when its ADC event arrives late.
+        if (light_key_causes) {
+            standby_state.last_light_wakeup = light_key_causes;
+            light_key_causes = 0;
+            standby_state.light_gpio_wakes++;
+            wake_trace.gpio_light++;
+            standby_state.last_light_key_mv = bsp_button_read_mv();
             if (screen_level == SCREEN_IDLE_OFF) {
+                screen_wake_pending = true;
                 ignore_wake_press = true;
-                last_activity = xTaskGetTickCount();
-                sleep_idle_since = last_activity;
-                set_screen_level(SCREEN_IDLE_BRIGHT);
             }
-            // A contended LVGL lock must not permanently lose the wake request.
-            light_wake_restore = screen_level == SCREEN_IDLE_OFF;
         }
         voice_network_status_t wifi = voice_network_status();
         if (!ble_linked()) research_phone = thought_phone = false;
@@ -2283,10 +2339,23 @@ void app_main(void)
             if (ignore_wake_press && key.action == BSP_BTN_PRESS) wake_keys |= 1u << key.key;
             if (key.action == BSP_BTN_RELEASE) ignore_wake_press = false;
             handle_key(key);
-            if (key.action == BSP_BTN_PRESS) set_screen_level(SCREEN_IDLE_BRIGHT);
+            if (key.action == BSP_BTN_PRESS && screen_level == SCREEN_IDLE_OFF) {
+                wake_trace.dark_presses++;
+                screen_wake_pending = true;
+            }
         }
         if (ignore_wake_press && !wake_keys && bsp_button_read_mv() >= BSP_BTN_MV_RELEASED_MIN)
             ignore_wake_press = false;
+        if (screen_wake_pending) {
+            set_screen_level(SCREEN_IDLE_BRIGHT);
+            // A contended LVGL lock or failed panel command must leave the
+            // request pending. Start the idle timeout when the display is lit.
+            screen_wake_pending = screen_level == SCREEN_IDLE_OFF;
+            if (!screen_wake_pending) {
+                last_activity = xTaskGetTickCount();
+                battery_at = last_activity;
+            }
+        }
         packet_t pkt;
         for (unsigned i = 0; i < 8 && xQueueReceive(packets, &pkt, 0) == pdTRUE; i++) {
             if (screen_idle_packet_activity(pkt.data[0]))
@@ -2313,8 +2382,12 @@ void app_main(void)
         const bool needs_display = recording || keys_down || atomic_load(&passkey);
         const bool interactive = needs_display || ringing;
         if (interactive) last_activity = now;
-        if (screen_level != SCREEN_IDLE_OFF || needs_display)
-            set_screen_level(screen_idle_level(now, last_activity, pdMS_TO_TICKS(SCREEN_OFF_MS), interactive));
+        if (screen_level != SCREEN_IDLE_OFF || needs_display) {
+            const screen_idle_level_t target =
+                screen_idle_level(now, last_activity, pdMS_TO_TICKS(SCREEN_OFF_MS), interactive);
+            if (target == SCREEN_IDLE_OFF) set_screen_level(SCREEN_IDLE_OFF);
+            else if (screen_level == SCREEN_IDLE_OFF) screen_wake_pending = true;
+        }
         if (offline_notice_until && (int32_t)(now - offline_notice_until) >= 0) {
             offline_notice_until = 0;
             draw();
@@ -2335,6 +2408,23 @@ void app_main(void)
             receiving = backup_receiving = false;
         }
         const bool usb_host = usb_serial_jtag_is_connected();
+        if (usb_host != trace_usb_host) {
+            trace_usb_host = usb_host;
+            usb_trace_since = now;
+            trace_pending = usb_host;
+        }
+        // Give the USB serial monitor time to reopen after enumeration.
+        if (trace_pending && now - usb_trace_since >= pdMS_TO_TICKS(2000)) {
+            trace_pending = false;
+            ESP_LOGI(TAG, "Sleep trace: dark=%lu light_exits=%lu deep_attempts=%lu deep_starts=%lu",
+                     (unsigned long)wake_trace.dark_transitions, (unsigned long)wake_trace.light_exits,
+                     (unsigned long)wake_trace.deep_attempts, (unsigned long)wake_trace.deep_starts);
+            ESP_LOGI(TAG, "Wake trace: boots=%lu reset=%d previous=%d stage=%d keys=%lu light=%lu deep=%lu bright=%lu display_err=0x%x",
+                     (unsigned long)wake_trace.boots, wake_trace.reset, wake_trace.stage_before_reset,
+                     wake_trace.stage, (unsigned long)wake_trace.dark_presses, (unsigned long)wake_trace.gpio_light,
+                     (unsigned long)wake_trace.gpio_deep, (unsigned long)wake_trace.visible,
+                     (unsigned)wake_trace.display_error);
+        }
         if (!recording && !ringing && (usb_host != battery_host || (int32_t)(now - battery_at) >= 0)) {
             update_battery(now, gauge, usb_host);
             battery_host = usb_host;
@@ -2347,7 +2437,7 @@ void app_main(void)
         const unsigned hold = (usb_host ? 1 : 0) | (interactive ? 2 : 0) | (wake_keys ? 4 : 0) |
                               (backup_receiving ? 8 : 0) | (receiving ? 16 : 0) |
                               (waiting ? 32 : 0) | (sync_slot >= 0 ? 64 : 0) | (offline_sending ? 128 : 0);
-        const bool busy = hold != 0;
+        const bool busy = hold != 0 || screen_wake_pending;
         static unsigned logged_hold = UINT32_MAX;
         if (screen_level == SCREEN_IDLE_OFF && hold != logged_hold) {
             ESP_LOGI(TAG, "Standby hold mask: 0x%02x", hold);
@@ -2359,7 +2449,7 @@ void app_main(void)
             enter_standby();
 
         if (!recording && !ringing && !uxQueueMessagesWaiting(packets)) {
-            const bool fast = keys_down || sync_slot >= 0 || receiving || backup_receiving;
+            const bool fast = screen_wake_pending || keys_down || sync_slot >= 0 || receiving || backup_receiving;
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(
                 power_main_loop_wait_ms(screen_level == SCREEN_IDLE_OFF, fast)));
         }

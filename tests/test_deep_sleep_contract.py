@@ -118,6 +118,25 @@ class DeepSleepContractTest(unittest.TestCase):
         self.assertIn("GPIO_PULLUP_DISABLE", body)
         self.assertIn("GPIO_PULLDOWN_DISABLE", body)
 
+    def test_dark_screen_latches_low_until_pwm_is_restored(self) -> None:
+        body = function_body(self.display, "bsp_display_backlight")
+        self.assertLess(body.index("if (percent == 0)"), body.index("ledc_stop"))
+        self.assertLess(body.index("ledc_stop(BSP_BL_LEDC_MODE, BSP_BL_LEDC_CHANNEL, 0)"),
+                        body.index("gpio_hold_en(BSP_LCD_BL)"))
+        self.assertLess(body.index("ledc_update_duty"), body.index("gpio_hold_dis(BSP_LCD_BL)"))
+
+    def test_backlight_uses_static_low_in_both_gpio_configurations(self) -> None:
+        init = function_body(self.display, "backlight_init")
+        self.assertIn("gpio_sleep_set_direction(BSP_LCD_BL, GPIO_MODE_OUTPUT)", init)
+        self.assertIn("gpio_sleep_set_pull_mode(BSP_LCD_BL, GPIO_PULLDOWN_ONLY)", init)
+        self.assertIn("gpio_sleep_sel_en(BSP_LCD_BL)", init)
+        body = function_body(self.display, "bsp_display_backlight")
+        order = ["ledc_stop(", "gpio_set_level(BSP_LCD_BL, 0)", "gpio_set_pull_mode(BSP_LCD_BL, GPIO_PULLDOWN_ONLY)",
+                 "gpio_set_direction(BSP_LCD_BL, GPIO_MODE_OUTPUT)", "gpio_hold_en(BSP_LCD_BL)",
+                 "ledc_set_pin(", "ledc_update_duty(", "gpio_hold_dis(BSP_LCD_BL)"]
+        offsets = [body.index(call) for call in order]
+        self.assertEqual(offsets, sorted(offsets))
+
     def test_lcd_safe_levels_and_holds_are_configured(self) -> None:
         pins = initializer(self.display, "s_deep_sleep_pins")
         levels = initializer(self.display, "s_deep_sleep_levels")

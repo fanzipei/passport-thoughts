@@ -26,6 +26,19 @@ int main(void)
     thought_battery_update(&usb, 20235, 4137, false, false);
     assert(!usb.charging);
 
+    thought_battery_t bank = {0};
+    for (int i = 0; i < 4; ++i)
+        thought_battery_update(&bank, 90 * 256 + 8 * i, 4110, false, false);
+    assert(bank.charging);
+    thought_battery_update(&bank, 90 * 256 + 20, 4108, false, false);
+    thought_battery_update(&bank, 90 * 256 + 16, 4106, false, false);
+    assert(!bank.charging);
+    for (int i = 0; i < 10; ++i)
+        thought_battery_update(&bank, 90 * 256, 4106 + i * 5, false, false);
+    assert(!bank.charging);
+    thought_battery_update(&bank, 96 * 256, 4180, false, true);
+    assert(!bank.charging);
+
     thought_battery_t recovered = {0};
     assert(thought_battery_update(&recovered, 3 * 256, 4160, true, false) == 3);
     assert(thought_battery_update(&recovered, 96 * 256, 4163, true, false) == 3);

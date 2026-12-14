@@ -30,7 +30,7 @@ void lv_label_set_text(lv_obj_t *object, const char *text) {
     (void)object;
     snprintf(test_status, sizeof(test_status), "%s", text);
 }
-void bsp_display_backlight(uint8_t percent) { (void)percent; }
+esp_err_t bsp_display_backlight(uint8_t percent) { (void)percent; return ESP_OK; }
 
 // Baseline-demo UI helpers (main/ui_pixel.c) and the LVGL calls they issue:
 // host tests never render, so these are link-only no-ops returning a shared

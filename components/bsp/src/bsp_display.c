@@ -18,6 +18,7 @@ static esp_lcd_panel_handle_t    s_panel;
 static esp_lcd_panel_io_handle_t s_io;
 static bool                      s_bus_ready;
 static bool                      s_bl_ready;
+static bool                      s_bl_parked;
 static bool                      s_ready;
 
 static const gpio_num_t s_deep_sleep_pins[] = {
@@ -106,7 +107,8 @@ static esp_err_t backlight_init(void) {
         .timer_num       = BSP_BL_LEDC_TIMER,
         .duty_resolution = BSP_BL_LEDC_RES,
         .freq_hz         = BSP_BL_LEDC_FREQ_HZ,
-        .clk_cfg         = LEDC_AUTO_CLK,
+        // XTAL keeps PWM independent of APB frequency changes in DFS.
+        .clk_cfg         = LEDC_USE_XTAL_CLK,
     };
     esp_err_t e = ledc_timer_config(&t);
     if (e != ESP_OK) { ESP_LOGE(TAG, "ledc_timer_config 失败: %s", esp_err_to_name(e)); return e; }
@@ -126,6 +128,12 @@ static esp_err_t backlight_init(void) {
         return e;
     }
 
+    // IDF initially isolates digital pads in light sleep. GPIO21 must
+    // stay driven, even during the switch to the sleep configuration.
+    e = gpio_sleep_set_direction(BSP_LCD_BL, GPIO_MODE_OUTPUT);
+    if (e == ESP_OK) e = gpio_sleep_set_pull_mode(BSP_LCD_BL, GPIO_PULLDOWN_ONLY);
+    if (e == ESP_OK) e = gpio_sleep_sel_en(BSP_LCD_BL);
+    if (e != ESP_OK) return e;
     s_bl_ready = true;
     ESP_LOGI(TAG, "背光 LEDC 就绪 gpio=%d", BSP_LCD_BL);
     return ESP_OK;
@@ -231,13 +239,41 @@ esp_lcd_panel_handle_t bsp_display_panel(void) { return s_panel; }
 
 esp_lcd_panel_io_handle_t bsp_display_io(void) { return s_io; }
 
-void bsp_display_backlight(uint8_t percent) {
-    if (!s_bl_ready) return;
+esp_err_t bsp_display_backlight(uint8_t percent) {
+    if (BSP_LCD_BL < 0) return ESP_OK;
+    if (!s_bl_ready) return ESP_ERR_INVALID_STATE;
+    if (percent == 0) {
+        if (s_bl_parked) return ESP_OK;
+        // Park on a static GPIO rather than relying on the LEDC clock or
+        // peripheral output enable to survive repeated light-sleep cycles.
+        esp_err_t e = ledc_stop(BSP_BL_LEDC_MODE, BSP_BL_LEDC_CHANNEL, 0);
+        if (e == ESP_OK) e = gpio_set_level(BSP_LCD_BL, 0);
+        if (e == ESP_OK) e = gpio_set_pull_mode(BSP_LCD_BL, GPIO_PULLDOWN_ONLY);
+        if (e == ESP_OK) e = gpio_set_direction(BSP_LCD_BL, GPIO_MODE_OUTPUT);
+        if (e == ESP_OK) e = gpio_hold_en(BSP_LCD_BL);
+        if (e == ESP_OK) s_bl_parked = true;
+        return e;
+    }
+    if (s_bl_parked) {
+        // The pad is still held low. Release the previous LEDC reservation
+        // and restore PWM routing behind the hold before exposing the pin.
+        esp_err_t e = gpio_reset_pin(BSP_LCD_BL);
+        if (e == ESP_OK) e = gpio_set_pull_mode(BSP_LCD_BL, GPIO_FLOATING);
+        if (e == ESP_OK) e = ledc_set_pin(BSP_LCD_BL, BSP_BL_LEDC_MODE, BSP_BL_LEDC_CHANNEL);
+        if (e != ESP_OK) return e;
+    }
     if (percent > 100) percent = 100;
     uint32_t max_duty = (1u << BSP_BL_LEDC_RES) - 1u;
     uint32_t duty = (max_duty * percent) / 100u;
-    ledc_set_duty(BSP_BL_LEDC_MODE, BSP_BL_LEDC_CHANNEL, duty);
-    ledc_update_duty(BSP_BL_LEDC_MODE, BSP_BL_LEDC_CHANNEL);
+    esp_err_t err = ledc_set_duty(BSP_BL_LEDC_MODE, BSP_BL_LEDC_CHANNEL, duty);
+    if (err != ESP_OK) return err;
+    err = ledc_update_duty(BSP_BL_LEDC_MODE, BSP_BL_LEDC_CHANNEL);
+    if (err != ESP_OK) return err;
+    if (s_bl_parked) {
+        err = gpio_hold_dis(BSP_LCD_BL);
+        if (err == ESP_OK) s_bl_parked = false;
+    }
+    return err;
 }
 
 esp_err_t bsp_display_set_enabled(bool enabled) {
