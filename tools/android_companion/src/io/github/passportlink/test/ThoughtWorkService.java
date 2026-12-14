@@ -17,15 +17,17 @@ public final class ThoughtWorkService extends Service {
     private PendingIntent target;
 
     static boolean begin(Context context) {
+        if (PassportService.beginProcessing()) return true;
         try {
             context.startForegroundService(new Intent(context, ThoughtWorkService.class));
             return true;
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException | SecurityException e) {
             return false;
         }
     }
 
     static void end(Context context) {
+        PassportService.endProcessing();
         context.stopService(new Intent(context, ThoughtWorkService.class));
     }
 

@@ -25,7 +25,7 @@ final class ThoughtBackupSync {
     private static final int LIMIT = 250;
     private static final int MAX_RECORD_BYTES = 2126;
     private final Handler main;
-    private final Supplier<MainActivity> activity;
+    private final Supplier<PassportLink> activity;
     private final Supplier<List<JSONObject>> history;
     private final BooleanSupplier busy, pending;
     private final MappingListener mappings;
@@ -76,7 +76,7 @@ final class ThoughtBackupSync {
         }
     }
 
-    ThoughtBackupSync(Handler main, Supplier<MainActivity> activity, Supplier<List<JSONObject>> history,
+    ThoughtBackupSync(Handler main, Supplier<PassportLink> activity, Supplier<List<JSONObject>> history,
                       BooleanSupplier busy, BooleanSupplier pending, MappingListener mappings) {
         this.main = main;
         this.activity = activity;
@@ -108,7 +108,7 @@ final class ThoughtBackupSync {
 
     void syncClock() {
         main.removeCallbacks(clock);
-        MainActivity host = activity.get();
+        PassportLink host = activity.get();
         if (!available || host == null || !host.supportsThought()) return;
         ZonedDateTime now = ZonedDateTime.now();
         byte[] packet = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN)
@@ -127,7 +127,7 @@ final class ThoughtBackupSync {
         main.removeCallbacks(begin);
         main.removeCallbacks(timeout);
         snapshot = null;
-        MainActivity host = activity.get();
+        PassportLink host = activity.get();
         if (host != null) host.clearBackupFrames();
     }
 
@@ -147,7 +147,7 @@ final class ThoughtBackupSync {
     }
 
     private void begin() {
-        MainActivity host = activity.get();
+        PassportLink host = activity.get();
         if (!available || !dirty || snapshot != null || host == null || !host.supportsThought()) return;
         if (busy.getAsBoolean() || pending.getAsBoolean()) { schedule(1500); return; }
         List<JSONObject> notes = history.get();
@@ -194,7 +194,7 @@ final class ThoughtBackupSync {
             schedule(1000);
             return;
         }
-        MainActivity host = activity.get();
+        PassportLink host = activity.get();
         if (index != next || index >= snapshot.size() || host == null || !host.supportsThought() || busy.getAsBoolean()) {
             retry();
             return;

@@ -118,6 +118,49 @@ public final class ThoughtMemoryTest {
                 .put("checklist", new JSONArray().put(new JSONObject().put("text", "买大米"))
                         .put(new JSONObject().put("text", "买棉签"))
                         .put(new JSONObject().put("text", "买苹果")));
+        assert ThoughtChecklist.phoneItems(display).length() == 3;
+        JSONObject single = new JSONObject().put("checklist", new JSONArray()
+                .put(new JSONObject().put("id", "milk").put("text", "买牛奶").put("done", true)));
+        assert ThoughtChecklist.phoneItems(single).length() == 0;
+        assert ThoughtChecklist.phoneBody(single).equals("买牛奶");
+        assert ThoughtChecklist.phoneText(single, false).equals("买牛奶");
+        assert ThoughtChecklist.phoneText(single, true).equals("买牛奶");
+        JSONObject idea = new JSONObject().put("summary", "改进识别逻辑，减少误判。")
+                .put("body", "目前太多内容被识别为待办，需要优化识别策略。");
+        assert ThoughtChecklist.phoneText(idea, true).equals(idea.getString("body"));
+        idea.put("checklist", new JSONArray().put(new JSONObject().put("text", "优化待办识别逻辑")));
+        assert ThoughtChecklist.phoneText(idea, false).equals(idea.getString("summary"));
+        assert ThoughtChecklist.phoneText(idea, true).equals(idea.getString("body"));
+        assert ThoughtChecklist.items(idea).length() == 1;
+        idea.remove("checklist");
+        idea.remove("body");
+        assert ThoughtChecklist.phoneText(idea, true).equals(idea.getString("summary"));
+        assert ThoughtChecklist.items(single).getJSONObject(0).getBoolean("done");
+        JSONObject updated = ThoughtMemory.editTasks(single, new JSONArray()
+                .put(new JSONObject().put("id", "milk").put("text", "买酸奶").put("done", false)));
+        assert ThoughtChecklist.phoneBody(updated).equals("买酸奶");
+        assert ThoughtMemory.shortVersion(updated).equals("买酸奶");
+        assert !ThoughtChecklist.items(updated).getJSONObject(0).getBoolean("done");
+        assert ThoughtChecklist.items(updated).getJSONObject(0).getString("id").equals("milk");
+        assert ThoughtMemory.editTasks(updated, new JSONArray()) == null;
+        assert ThoughtChecklist.items(single).getJSONObject(0).getBoolean("done");
+        JSONObject revision = ThoughtMemory.editBody(idea, "改写后的正文");
+        assert ThoughtMemory.shortVersion(revision).equals("改写后的正文");
+        assert !ThoughtMemory.sameRevision(revision, idea);
+        assert ThoughtMemory.localSummary("这是一条非常长的测试记录，需要在手机离线时依然能够生成可用的短摘要，保留编辑后的正文，不能继续使用旧内容。").endsWith("…");
+        single.put("body", "回家路上买牛奶。");
+        assert ThoughtChecklist.phoneBody(single).equals("回家路上买牛奶。");
+        ThoughtChecklist.items(single).put(new JSONObject().put("text", "买面包"));
+        assert ThoughtChecklist.phoneItems(single).length() == 2;
+        JSONObject listEdit = ThoughtMemory.editTasks(single, ThoughtChecklist.items(single));
+        assert ThoughtChecklist.phoneText(listEdit, false).equals("买牛奶、买面包");
+        assert ThoughtChecklist.phoneText(listEdit, true).equals(ThoughtChecklist.title(listEdit));
+        assert ThoughtChecklist.items(listEdit).getJSONObject(0).getBoolean("done");
+        listEdit.put("body", "回家路上");
+        ThoughtChecklist.items(listEdit).remove(0);
+        ThoughtMemory.refreshTaskSummary(listEdit);
+        assert ThoughtChecklist.phoneText(listEdit, false).equals("买面包");
+        assert ThoughtChecklist.phoneText(listEdit, true).equals("买面包\n回家路上");
         display.put("body", "周六采购待办：\n\n买大米\n买棉签\n买苹果");
         assert ThoughtChecklist.detailBody(display).isEmpty();
         display.put("body", "要带购物袋。\n\n周六采购待办：\n1、买大米\n2、买棉签\n3、买苹果\n\n门店八点开门。");

@@ -52,6 +52,30 @@ final class ThoughtChecklist {
         return items == null ? new JSONArray() : items;
     }
 
+    static JSONArray phoneItems(JSONObject note) {
+        JSONArray list = items(note);
+        return list.length() >= 2 ? list : new JSONArray();
+    }
+
+    static String phoneBody(JSONObject note) {
+        String body = detailBody(note);
+        JSONArray list = items(note);
+        if (list.length() != 1) return body;
+        JSONObject item = list.optJSONObject(0);
+        String label = item == null ? "" : ThoughtPlainText.clean(item.optString("text"));
+        if (body.isEmpty()) return label;
+        if (note.optBoolean("task_editor") && !key(body).contains(key(label))) return label + "\n" + body;
+        return body;
+    }
+
+    static String phoneText(JSONObject note, boolean expanded) {
+        String summary = ThoughtMemory.shortVersion(note);
+        if (items(note).length() >= 2) return expanded ? title(note) : summary;
+        if (!expanded && !summary.isEmpty()) return summary;
+        String body = phoneBody(note);
+        return body.isEmpty() ? summary : body;
+    }
+
     static String detailBody(JSONObject note) {
         String body = ThoughtMemory.fullVersion(note);
         Set<String> labels = new HashSet<>();

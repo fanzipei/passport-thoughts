@@ -22,6 +22,41 @@ final class ThoughtMemory {
                 .put("edit_revision", UUID.randomUUID().toString());
     }
 
+    static String localSummary(String body) {
+        String plain = ThoughtPlainText.clean(body).replaceAll("\\s+", " ");
+        if (plain.codePointCount(0, plain.length()) <= 42) return plain;
+        String prefix = limit(plain, 41);
+        int end = Math.max(prefix.lastIndexOf('。'), Math.max(prefix.lastIndexOf('！'), prefix.lastIndexOf('？')));
+        return end >= 10 ? prefix.substring(0, end + 1) : prefix + "…";
+    }
+
+    static JSONObject editBody(JSONObject note, String body) throws JSONException {
+        JSONObject result = edited(note, body, localSummary(body));
+        if (result != null && ThoughtChecklist.items(result).length() == 1)
+            ThoughtChecklist.items(result).getJSONObject(0).put("text", fullVersion(result));
+        return result;
+    }
+
+    static JSONObject editTasks(JSONObject note, JSONArray rows) throws JSONException {
+        if (rows.length() == 0) return null;
+        JSONObject result = new JSONObject(note.toString());
+        result.put("body", ThoughtChecklist.detailBody(note));
+        result.put("checklist", new JSONArray(rows.toString()));
+        refreshTaskSummary(result);
+        return result.put("edit_revision", UUID.randomUUID().toString());
+    }
+
+    static void refreshTaskSummary(JSONObject result) throws JSONException {
+        JSONArray rows = ThoughtChecklist.items(result);
+        if (rows.length() == 0) return;
+        StringBuilder labels = new StringBuilder();
+        for (int i = 0; i < rows.length(); i++) {
+            if (i > 0) labels.append("、");
+            labels.append(rows.getJSONObject(i).getString("text"));
+        }
+        result.put("task_editor", true).put("summary", localSummary(labels.toString()));
+    }
+
     static String shortVersion(JSONObject note) {
         return shortVersion(text(note, "summary"), text(note, "body"));
     }
@@ -266,6 +301,8 @@ final class ThoughtMemory {
                 + "不要回复用户、解释助手能力或建议用闹钟。勿推测日期、负责人或截止时间。"
                 + "summary 是手持设备显示的简短版，不超过90字且可独立阅读；body 是手机完整版，不超过450字。"
                 + "保留仍相关的引用编号；不要自行补充资料。"
+                + "想法、感受、事实、问题和已完成的经历用普通正文记录。只有明确要做的行动才提取任务。"
+                + "单个行动的 summary 用自然句表达，避免清单标题、编号和勾选符号。"
                 + "把当前输入中明确的各项待办放入 tasks 数组，每项含简洁的 text、逐字引自当前输入的 quote 和 existing_id。"
                 + "若新事项与 previous.checklist 中某项只是同义改写或同一行动，existing_id 填那一项的 id，避免重复；"
                 + "确实是新事项则 existing_id 为空字符串，不得猜测或复用不相近事项的 id。"

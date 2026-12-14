@@ -15,7 +15,7 @@ final class ThoughtOfflineSync {
     interface Editor { int apply(String noteId, String itemId, int operation); }
     private static final int RECEIPT_LIMIT = 128;
     private final SharedPreferences preferences;
-    private final Supplier<MainActivity> activity;
+    private final Supplier<PassportLink> activity;
     private final Editor editor;
     private final Runnable changed;
     private final Consumer<String> status;
@@ -24,7 +24,7 @@ final class ThoughtOfflineSync {
     private JSONArray receipts;
     private boolean available, inFlight;
 
-    ThoughtOfflineSync(SharedPreferences preferences, Supplier<MainActivity> activity, Editor editor,
+    ThoughtOfflineSync(SharedPreferences preferences, Supplier<PassportLink> activity, Editor editor,
                        Runnable changed, Consumer<String> status, BooleanSupplier busy) {
         this.preferences = preferences;
         this.activity = activity;
@@ -80,7 +80,7 @@ final class ThoughtOfflineSync {
     }
 
     private void reply(int request, long operation, int result) {
-        MainActivity host = activity.get();
+        PassportLink host = activity.get();
         if (host == null || !host.supportsThought()) return;
         byte[] packet = Arrays.copyOf(PassportProtocol.frame('m', request), 8);
         for (int i = 0; i < 4; i++) packet[3 + i] = (byte) (operation >> (8 * i));
