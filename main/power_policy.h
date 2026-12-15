@@ -55,8 +55,15 @@ static inline uint32_t power_main_loop_wait_ms(bool screen_off, bool fast)
     return fast ? 15 : screen_off ? 1000 : 250;
 }
 
+// Confirm a sustained low across the final two early samples. The first
+// reading may precede pad stabilization, especially on a cold board.
+static inline bool power_key_wake_confirmed(uint32_t samples)
+{
+    return (samples & 3u) == 3u;
+}
+
 // USB boot may show the prepared frame immediately. On battery, only the durable
-// GPIO key-wake record may light it: a short physical press can end before the
+// confirmed key-wake record may light it: a short physical press can end before the
 // display and ADC button driver finish initializing, so requiring a second,
 // debounced press event would intermittently leave the woken device dark.
 static inline bool power_boot_stays_dark(bool usb_host, bool standby_restart, bool key_wake)

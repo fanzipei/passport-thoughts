@@ -200,10 +200,11 @@ static enum { FRAME_IDLE, FRAME_WAITING, FRAME_READY } wake_frame;
 typedef enum {
     WAKE_BOOT, WAKE_DARK, WAKE_REFRESH, WAKE_PANEL,
     WAKE_BACKLIGHT, WAKE_BRIGHT, WAKE_DEEP_SLEEP,
+    STOP_BLE, STOP_CONTROLLER, STOP_BUTTON, STOP_AUDIO, STOP_I2C, STOP_DISPLAY,
 } wake_stage_t;
 // RTC no-init retains the last wake stage through a warm reset while USB
 // logging is unavailable. A cold power-on starts a new observation.
-#define WAKE_TRACE_MAGIC 0x57414b33u
+#define WAKE_TRACE_MAGIC 0x57414b37u
 static RTC_NOINIT_ATTR struct {
     uint32_t magic, boots, dark_presses, gpio_light, gpio_deep, visible;
     uint32_t light_exits, deep_attempts, deep_starts, dark_transitions;
@@ -1661,31 +1662,54 @@ static void enter_standby(void)
         return;
     }
 
+    // IDF 5.5.3 enables a timer even before the first automatic light sleep.
+    // Block tickless idle from rearming it while BLE and the drivers shut down.
+    // The lock stays held until deep sleep resets the CPU.
+    if (lit_screen_lock && esp_pm_lock_acquire(lit_screen_lock) != ESP_OK) {
+        ESP_LOGW(TAG, "Cannot suspend automatic light sleep");
+        sleep_idle_since = xTaskGetTickCount();
+        return;
+    }
+    result = esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+    if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+        if (lit_screen_lock) esp_pm_lock_release(lit_screen_lock);
+        ESP_LOGW(TAG, "Cannot clear standby timer: %s", esp_err_to_name(result));
+        sleep_idle_since = xTaskGetTickCount();
+        return;
+    }
+
     standby_state.alarm_checked = alarm_checked;
     standby_state.clock_offset = clock_offset;
     standby_state.page_index = page_index;
     wake_trace.deep_attempts++;
     standby_state.sleep_entries++;
     standby_state.shutting_down = true;
+    wake_trace.stage = STOP_BLE;
     atomic_store(&ble_stopping, true);
-    if (nimble_port_stop() == 0) nimble_port_deinit();
-    else esp_restart();
+    if (nimble_port_stop() != 0) esp_restart();
+    wake_trace.stage = STOP_CONTROLLER;
+    nimble_port_deinit();
+    wake_trace.stage = STOP_BUTTON;
 
     // These BSP operations hand off pins permanently until the next boot.
     int key_level;
     if (bsp_button_prepare_deep_sleep(&key_level) != ESP_OK || key_level != 1) esp_restart();
+    wake_trace.stage = STOP_AUDIO;
     // Keep the fuel gauge measuring while the CPU sleeps. USB power may be
     // connected during deep sleep, and waking a suspended gauge resets its SOC calculation.
     if (audio_ready) {
         bsp_audio_sleep();
         bsp_audio_prepare_deep_sleep();
     }
+    wake_trace.stage = STOP_I2C;
     bsp_i2c_prepare_deep_sleep();
+    wake_trace.stage = STOP_DISPLAY;
     if (!bsp_lvgl_lock(1000)) esp_restart();
     bsp_display_prepare_deep_sleep();
     ESP_LOGI(TAG, "Deep sleep: waiting for a function key");
     wake_trace.deep_starts++;
     wake_trace.stage = WAKE_DEEP_SLEEP;
+    bsp_button_capture_next_wake();
     esp_deep_sleep_start();
 }
 
@@ -2166,10 +2190,13 @@ void app_main(void)
     wake_trace.reset = reset;
     wake_trace.boots++;
     const bool slept = standby_state.sleep_entries != 0;
-    const bool standby_wake = reset == ESP_RST_DEEPSLEEP &&
-                              (wake_causes & BIT(ESP_SLEEP_WAKEUP_GPIO));
+    const bool from_sleep = reset == ESP_RST_DEEPSLEEP;
+    const bool standby_wake = from_sleep && (wake_causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) &&
+                              power_key_wake_confirmed(bsp_button_wake_samples());
     if (standby_wake) wake_trace.gpio_deep++;
-    const bool standby_restart = reset == ESP_RST_SW && standby_state.shutting_down;
+    // A transient wake must also stay dark when a charger or USB host is present.
+    const bool standby_restart = (reset == ESP_RST_SW && standby_state.shutting_down) ||
+                                 (from_sleep && !standby_wake);
     const bool silent_boot = power_boot_stays_dark(usb_serial_jtag_is_connected(), standby_restart,
                                                    standby_wake);
     standby_state.last_wakeup = wake_causes;
@@ -2186,6 +2213,7 @@ void app_main(void)
                  (unsigned long)wake_causes, reset, (unsigned long)standby_state.sleep_entries,
                  (unsigned long)standby_state.gpio_wakes, (unsigned long)standby_state.other_wakes);
         if (standby_wake) ESP_LOGI(TAG, "Function-key wake confirmed; restoring the saved page");
+        if (from_sleep) ESP_LOGI(TAG, "Early key samples: 0x%x", bsp_button_wake_samples());
     }
     if (standby_state.light_gpio_wakes) {
         ESP_LOGI(TAG, "Light-sleep history: gpio=%lu causes=0x%lx key_mv=%d",
@@ -2237,7 +2265,7 @@ void app_main(void)
     if (!thought_storage && !voice_network_start(cloud_receive)) ESP_LOGW(TAG, "Wi-Fi setup unavailable");
     // Automatic light sleep resumes the interrupted task instead of app_main().
     // Register the exit notification before allowing the first sleep, so every
-    // GPIO wake can explicitly restore the prepared frame and its PM lock.
+    // GPIO wake can notify the application while the key driver debounces.
     const esp_pm_config_t power = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
                                    .min_freq_mhz = 40, .light_sleep_enable = gpio_light_wakeup && lit_screen_lock};
     esp_pm_sleep_cbs_register_config_t sleep_cbs = {.exit_cb = light_sleep_exit_cb};
@@ -2265,10 +2293,8 @@ void app_main(void)
             standby_state.light_gpio_wakes++;
             wake_trace.gpio_light++;
             standby_state.last_light_key_mv = bsp_button_read_mv();
-            if (screen_level == SCREEN_IDLE_OFF) {
-                screen_wake_pending = true;
-                ignore_wake_press = true;
-            }
+            // The GPIO edge only wakes the CPU. Let the normal debounced
+            // BSP_BTN_PRESS path below wake the screen, including queued presses.
         }
         voice_network_status_t wifi = voice_network_status();
         if (!ble_linked()) research_phone = thought_phone = false;
@@ -2416,6 +2442,7 @@ void app_main(void)
         // Give the USB serial monitor time to reopen after enumeration.
         if (trace_pending && now - usb_trace_since >= pdMS_TO_TICKS(2000)) {
             trace_pending = false;
+            if (from_sleep) ESP_LOGI(TAG, "Early key samples: 0x%x", bsp_button_wake_samples());
             ESP_LOGI(TAG, "Sleep trace: dark=%lu light_exits=%lu deep_attempts=%lu deep_starts=%lu",
                      (unsigned long)wake_trace.dark_transitions, (unsigned long)wake_trace.light_exits,
                      (unsigned long)wake_trace.deep_attempts, (unsigned long)wake_trace.deep_starts);

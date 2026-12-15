@@ -38,6 +38,8 @@ int main(void)
     assert(power_main_loop_wait_ms(false, false) == 250);
     assert(power_main_loop_wait_ms(true, false) == 1000);
     assert(power_main_loop_wait_ms(true, true) == 15);
+    for (unsigned samples = 0; samples < 8; samples++)
+        assert(power_key_wake_confirmed(samples) == (samples == 3 || samples == 7));
     assert(!power_boot_stays_dark(true, false, false));
     assert(power_boot_stays_dark(true, true, false));
     assert(power_boot_stays_dark(false, false, false));

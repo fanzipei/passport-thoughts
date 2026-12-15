@@ -54,6 +54,11 @@ esp_err_t bsp_button_enable_light_sleep_wakeup(void);
 // 那时按键还活着。)
 esp_err_t bsp_button_prepare_deep_sleep(int *level);
 
+// Capture the first three digital key samples before the bootloader starts.
+// Call only after preparing the deep-sleep input. A set bit means pressed.
+void bsp_button_capture_next_wake(void);
+uint32_t bsp_button_wake_samples(void);
+
 // 按键锁吸收掉的短暂异常读数次数(自初始化以来累计,不随重新初始化清零)。
 // 用于诊断:长按期间该值增长,说明触点在断续,锁正在起作用。
 uint32_t bsp_button_glitch_count(void);

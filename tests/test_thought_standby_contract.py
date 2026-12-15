@@ -38,7 +38,22 @@ class ThoughtStandbyContractTest(unittest.TestCase):
 
     def test_no_other_application_path_arms_a_timer_wakeup(self) -> None:
         self.assertNotIn("esp_sleep_enable_timer_wakeup", self.source)
-        self.assertNotIn("ESP_SLEEP_WAKEUP_TIMER", self.source)
+        self.assertEqual(self.source.count("ESP_SLEEP_WAKEUP_TIMER"), 1)
+
+    def test_deep_sleep_clears_idf_timer_without_tickless_rearming_it(self) -> None:
+        sequence = [
+            "esp_deep_sleep_enable_gpio_wakeup(",
+            "esp_pm_lock_acquire(lit_screen_lock)",
+            "esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER)",
+            "result != ESP_OK && result != ESP_ERR_INVALID_STATE",
+            "standby_state.shutting_down = true",
+            "nimble_port_stop()",
+            "esp_deep_sleep_start()",
+        ]
+        offsets = [self.standby.index(step) for step in sequence]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertIn("esp_pm_lock_release(lit_screen_lock)", self.standby[offsets[3]:offsets[4]])
+        self.assertNotIn("esp_pm_lock_release", self.standby[offsets[4]:])
 
     def test_reminders_are_checked_after_boot_and_during_normal_operation(self) -> None:
         loop = function_body(self.source, "app_main")
@@ -52,7 +67,7 @@ class ThoughtStandbyContractTest(unittest.TestCase):
         self.assertIn("gpio_light_wakeup = bsp_button_enable_light_sleep_wakeup() == ESP_OK", loop)
         self.assertIn("esp_deep_sleep_enable_gpio_wakeup", self.standby)
 
-    def test_every_light_sleep_gpio_wake_restores_display(self) -> None:
+    def test_light_sleep_gpio_wake_waits_for_debounced_press(self) -> None:
         callback = function_body(self.source, "light_sleep_exit_cb")
         self.assertIn("if (sleep_time_us <= 0) return ESP_OK", callback)
         self.assertIn("light_key_causes = causes", callback)
@@ -66,7 +81,12 @@ class ThoughtStandbyContractTest(unittest.TestCase):
         self.assertIn("esp_sleep_get_wakeup_causes()", loop)
         self.assertIn("esp_sleep_get_wakeup_causes()", callback)
         self.assertIn("standby_state.light_gpio_wakes++", loop)
-        self.assertIn("ignore_wake_press = true", loop)
+        wake = loop[loop.index("if (light_key_causes)"):loop.index("voice_network_status_t wifi")]
+        self.assertNotIn("screen_wake_pending = true", wake)
+        self.assertIn("power_key_wake_confirmed(bsp_button_wake_samples())", loop)
+        self.assertIn("from_sleep && !standby_wake", loop)
+        self.assertLess(self.standby.index("bsp_button_capture_next_wake()"),
+                        self.standby.index("esp_deep_sleep_start()"))
         self.assertIn("last_activity = xTaskGetTickCount()", loop)
         self.assertIn("set_screen_level(SCREEN_IDLE_BRIGHT)", loop)
         defaults = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")

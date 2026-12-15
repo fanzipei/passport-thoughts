@@ -12,6 +12,36 @@
 #include "driver/gpio.h"
 #include "freertos/task.h"
 
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#include "esp_rom_sys.h"
+#include "soc/gpio_reg.h"
+#include "soc/soc.h"
+
+static RTC_NOINIT_ATTR volatile uint32_t wake_samples;
+
+// Flash and the ADC are unavailable here. The pad is held as an input
+// with a pull-up by bsp_button_prepare_deep_sleep(). Use RTC/ROM only.
+static void RTC_IRAM_ATTR capture_key_on_wake(void) {
+    esp_default_wake_deep_sleep();
+    uint32_t bits = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i) esp_rom_delay_us(4000);
+        bits = (bits << 1) | ((REG_READ(GPIO_IN_REG) & BIT(BSP_BTN_GPIO)) == 0);
+    }
+    wake_samples = bits;
+}
+
+void bsp_button_capture_next_wake(void) {
+    wake_samples = 0;
+    esp_set_deep_sleep_wake_stub(capture_key_on_wake);
+}
+
+uint32_t bsp_button_wake_samples(void) {
+    return wake_samples;
+}
+#endif
+
 static const char *TAG = "bsp_btn";
 
 static const uint16_t BTN_MV[BSP_BTN_COUNT][2] = BSP_BTN_MV_TABLE;
